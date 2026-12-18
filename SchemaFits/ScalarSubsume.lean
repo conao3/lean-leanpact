@@ -173,6 +173,84 @@ theorem intEmpty_iff (lo hi : Option Bound) :
           (intLo_iff lo l).mpr (by intro l' hl; rw [hlo] at hl; cases hl; omega),
           (intHi_iff hi l).mpr (by intro h' hh; rw [hhi] at hh; cases hh; exact hle)⟩
 
+/-! ## Tightening bounds on a multiple lattice -/
+
+/-- Replace a lower bound by the first multiple of `m` satisfying it. -/
+def tightenMultipleLower (m : Rat) (b : Option Bound) : Option Bound :=
+  (intLo (b.map fun b => ⟨b.val / m, b.excl⟩)).map fun z => ⟨(z : Rat) * m, false⟩
+
+/-- Replace an upper bound by the last multiple of `m` satisfying it. -/
+def tightenMultipleUpper (m : Rat) (b : Option Bound) : Option Bound :=
+  (intHi (b.map fun b => ⟨b.val / m, b.excl⟩)).map fun z => ⟨(z : Rat) * m, false⟩
+
+/-- Strengthen the scalar bounds using the source schema's own `multipleOf`. -/
+def Scalar.tightenMultiple (a : Scalar) (m : Option Rat) : Scalar :=
+  match m with
+  | some d =>
+    if 0 < d then
+      { a with lower := tightenMultipleLower d a.lower, upper := tightenMultipleUpper d a.upper }
+    else a
+  | none => a
+
+private theorem tightenMultipleLower_sound {m : Rat} {k : Int} {b : Option Bound}
+    (hm : 0 < m) (h : LowerOk b ((k : Rat) * m)) :
+    LowerOk (tightenMultipleLower m b) ((k : Rat) * m) := by
+  cases b with
+  | none => trivial
+  | some b =>
+    cases hb : b.excl
+    · have hlo : ¬ (k : Rat) < b.val / m := by
+        intro hlt
+        have h' := (Rat.lt_div_iff hm).mp hlt
+        simp only [LowerOk, hb, Bool.false_eq_true, ite_false] at h
+        grind
+      have hc : (b.val / m).ceil ≤ k :=
+        (rat_le_intCast_iff_ceil_le _ _).mp (by grind)
+      simpa [tightenMultipleLower, intLo, hb, LowerOk] using
+        Rat.mul_le_mul_of_nonneg_right (Rat.intCast_le_intCast.mpr hc) (by grind)
+    · have hlo : b.val / m < (k : Rat) := (Rat.div_lt_iff hm).mpr (by simpa [LowerOk, hb] using h)
+      have hc : (b.val / m).floor + 1 ≤ k := (rat_lt_intCast_iff_floor_add_one_le _ _).mp hlo
+      simpa [tightenMultipleLower, intLo, hb, LowerOk] using
+        Rat.mul_le_mul_of_nonneg_right (Rat.intCast_le_intCast.mpr hc) (by grind)
+
+private theorem tightenMultipleUpper_sound {m : Rat} {k : Int} {b : Option Bound}
+    (hm : 0 < m) (h : UpperOk b ((k : Rat) * m)) :
+    UpperOk (tightenMultipleUpper m b) ((k : Rat) * m) := by
+  cases b with
+  | none => trivial
+  | some b =>
+    cases hb : b.excl
+    · have hhi : ¬ b.val / m < (k : Rat) := by
+        intro hlt
+        have h' := (Rat.div_lt_iff hm).mp hlt
+        simp only [UpperOk, hb, Bool.false_eq_true, ite_false] at h
+        grind
+      have hc : k ≤ (b.val / m).floor :=
+        (intCast_le_rat_iff_le_floor _ _).mp (by grind)
+      simpa [tightenMultipleUpper, intHi, hb, UpperOk] using
+        Rat.mul_le_mul_of_nonneg_right (Rat.intCast_le_intCast.mpr hc) (by grind)
+    · have hhi : (k : Rat) < b.val / m := (Rat.lt_div_iff hm).mpr (by simpa [UpperOk, hb] using h)
+      have hc : k ≤ (b.val / m).ceil - 1 := (intCast_lt_rat_iff_le_ceil_sub_one _ _).mp hhi
+      simpa [tightenMultipleUpper, intHi, hb, UpperOk] using
+        Rat.mul_le_mul_of_nonneg_right (Rat.intCast_le_intCast.mpr hc) (by grind)
+
+/-- Tightening is sound at every value accepted by the original scalar and lattice. -/
+theorem Scalar.tightenMultiple_sound {a : Scalar} {m : Option Rat} {v : JVal}
+    (h : ScalarAccepts a v) (hm : ∀ q, v = .num q → MultipleOfOk m q) :
+    ScalarAccepts (a.tightenMultiple m) v := by
+  cases m with
+  | none => exact h
+  | some d =>
+    simp only [Scalar.tightenMultiple]
+    split
+    · rw [ScalarAccepts] at h ⊢
+      refine ⟨h.1, ?_, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+      intro q hv
+      obtain ⟨hp, k, rfl⟩ := hm q hv
+      exact ⟨tightenMultipleLower_sound hp (h.2.1 _ hv).1,
+        tightenMultipleUpper_sound hp (h.2.1 _ hv).2⟩
+    · exact h
+
 /-! ## Rational and fractional (`den ≠ 1`) bounds -/
 
 /-- `old`'s lower bound implies `new`'s lower bound. -/

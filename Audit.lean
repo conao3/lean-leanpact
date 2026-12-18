@@ -7,6 +7,14 @@ import SchemaFits
 #print axioms SchemaFits.sizeOf_snd_lt_of_mem
 #print axioms SchemaFits.check_compatible_sound
 #print axioms SchemaFits.check_incompatible_sound
+#print axioms SchemaFits.check_incompatible_isWitness
+#print axioms SchemaFits.structuralEq_sound
+#print axioms SchemaFits.structuralEq_refl
+#print axioms SchemaFits.Scalar.tightenMultiple_sound
+#print axioms SchemaFits.Recursive.includes_sound
+#print axioms SchemaFits.Recursive.parsedIncludes_sound
+#print axioms SchemaFits.apiRequestCompatible
+#print axioms SchemaFits.apiResponseCompatible
 #print axioms SchemaFits.check_incompatible_uniqueKeys
 #print axioms SchemaFits.Examples.age_17_to_18
 #print axioms SchemaFits.Examples.age_17_to_18_witness
@@ -28,6 +36,7 @@ import SchemaFits
 #print axioms SchemaFits.rangesSubset_sound
 #print axioms SchemaFits.Regex.subsumesF_sound
 #print axioms SchemaFits.Regex.subsumes_sound
+#print axioms SchemaFits.Regex.derivativeSubsumes_sound
 #print axioms SchemaFits.rat_eq_intCast_of_den_eq_one
 #print axioms SchemaFits.rat_ceil_sub_one_lt
 #print axioms SchemaFits.rat_le_intCast_iff_ceil_le

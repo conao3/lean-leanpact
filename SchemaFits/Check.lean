@@ -1,4 +1,5 @@
 import SchemaFits.Subsume
+import SchemaFits.WitnessSearch
 
 /-!
 # Sound compatibility checker with recursive constructive counterexamples
@@ -708,14 +709,116 @@ def candidatesFuel (fuel : Nat) (a b : Schema) : List JVal :=
 def candidates (a b : Schema) : List JVal :=
   candidatesFuel 5 a b
 
-/-- Sound compatibility checker:
-1. try `subsumes a b` → `compatible`;
-2. try constructive counterexamples verified by `IsWitness` → `incompatible w`;
-3. otherwise `unknown`. -/
+
+/-- The leaves at the current instance location, ignoring Boolean polarity.
+These are *hints*, not an alternate interpretation of the schema. Visit at
+most 64 nodes on a shared worklist so nested compositions cannot fan out
+exponentially. Do not descend through object or array boundaries here. -/
+private def searchLeaves (start : List Schema) : List Schema := go 64 start []
+where
+  go : Nat → List Schema → List Schema → List Schema
+    | 0, _, acc | _, [], acc => acc.reverse
+    | n+1, s::ss, acc =>
+      match s with
+      | .allOf xs | .anyOf xs | .oneOf xs => go n (xs.take 32 ++ ss) acc
+      | .not x => go n (x::ss) acc
+      | .cond i t e => go n (i :: t.toList ++ e.toList ++ ss) acc
+      | .unevalProps i _ | .unevalItems i _ => go n (i::ss) acc
+      | x => go n ss (x::acc)
+
+/-- Remove duplicate proposals with JSON equality; retain stable order. -/
+private def takeDistinct (n : Nat) (xs : List JVal) : List JVal := Id.run do
+  let mut acc : List JVal := []
+  for x in xs do
+    if acc.length ≥ n then break
+    if !acc.any (fun y => x.jsonEqB y) then acc := x :: acc
+  return acc.reverse
+
+/-- Probe both sides of every numeric boundary, including boundaries hidden
+under Boolean operators. The integer just above a fractional bound is not
+necessarily the same as the bound plus one. -/
+private def boundValues (s : Scalar) : List JVal :=
+  ((s.lower.toList ++ s.upper.toList).flatMap fun b =>
+    [b.val, Rat.ofInt b.val.ceil, Rat.ofInt b.val.floor, b.val+1, b.val-1,
+     Rat.ofInt (b.val.floor+1), Rat.ofInt (b.val.ceil-1)]).map JVal.num
+
+/-- Build candidates from guard and branch constraints *together*. Property
+names and values are gathered at the same path across old and new, so a guard
+can supply an optional or required property's value even when it is not a
+difference on its own. A beam of partial objects joins up to eight sibling
+keys. Limit depth/width, and keep a small independent seed for every branch. -/
+private def guidedPool : Nat → Nat → List Schema → List JVal
+  | 0, _, _ => [.null, .num 0, .str "", .obj [], .arr []]
+  | fuel+1, budget, schemas => Id.run do
+    if budget == 0 || schemas.isEmpty then return [.null, .num 0, .str "", .obj [], .arr []]
+    let leaves := searchLeaves schemas
+    let mut atoms := []
+    let mut patterns := []
+    let mut fields : List (String × Schema) := []
+    let mut requiredKeys := []
+    let mut bounds := []
+    let mut enums := []
+    let mut elemSchemas := []
+    for s in leaves do
+      match s with
+      | .pattern r => patterns := r :: patterns
+      | .atom sc _ es pre items _ _ props req _ _ _ _ _ _ =>
+        atoms := s :: atoms
+        bounds := bounds ++ boundValues sc
+        enums := enums ++ (es.getD []).take 24 ++ ((sc.enum.getD []).take 24).map Prim.toJVal
+        fields := fields ++ props.take 12
+        requiredKeys := requiredKeys ++ req.take 12
+        elemSchemas := elemSchemas ++ pre.take 4 ++ items.toList
+      | _ => pure ()
+    let strings := (WitnessSearch.regexWords patterns.reverse).map JVal.str
+    let seeds := atoms.reverse.flatMap fun s => (samplePool 3 s).take 12
+    let keys := (fields.map Prod.fst ++ requiredKeys).eraseDups.take 8
+    -- Divide the remaining node budget among sibling locations.
+    let childBudget := (budget - 1) / max 1 (keys.length + (if elemSchemas.isEmpty then 0 else 1))
+    let mut objectCands := []
+    if !keys.isEmpty then
+      let bases := seeds.filterMap fun | .obj kvs => some kvs | _ => none
+      let mut beam := [[]]
+      for key in keys do
+        let subs := (fields.filterMap fun (k,s) => if k == key then some s else none).take 12
+        let pool := guidedPool fuel childBudget subs
+        -- Reserve slots for values that distinguish old from new field schemas,
+        -- even when they sit beneath another layer of objects.
+        let targeted := match subs with
+          | [] => []
+          | first :: rest => pool.filter fun v =>
+            validate first v && rest.any (fun sub => !validate sub v)
+        let vals := takeDistinct 16 (targeted.take 6 ++ pool)
+        let prev := ((bases.take 8) ++ beam).take 40
+        let joined := prev.flatMap fun kvs =>
+          vals.map fun v => setMember kvs key v
+        objectCands := objectCands ++ (joined.take 160).map JVal.obj
+        -- Preserve missing keys as an option. Keep some multi-key combinations
+        -- even when many alternatives at an earlier key are possible.
+        beam := (joined.take 24 ++ beam.take 8)
+    let arrays := if elemSchemas.isEmpty then [] else
+      ((guidedPool fuel childBudget (elemSchemas.take 12)).take 24).map fun e => JVal.arr [e]
+    return takeDistinct 480 (enums ++ bounds ++ strings ++
+      [.null, .num 0, .str "", .bool false, .arr [], .obj []] ++ seeds ++ objectCands ++ arrays)
+
+/-- Find a candidate. Keep the original constructive generators and their
+ordering first; run the bounded Boolean/derivative search only on a miss. -/
+private def initialWitness (a b : Schema) : Option JVal :=
+  match (candidates a b).find? (IsWitness a b) with
+  | some w => some w
+  | none => (guidedPool 4 64 [a,b]).find? (IsWitness a b)
+
+/-- Revalidate the complete minimized instance. Neither the shape of a
+candidate nor the shrinker's correctness is trusted by the proof. -/
+private def checkedWitness (a b : Schema) : Option JVal := do
+  let w ← initialWitness a b
+  [WitnessSearch.minimize (IsWitness a b) w, w].find? (IsWitness a b)
+
+/-- Sound compatibility checker. Search exhaustion is explicitly inconclusive. -/
 def check (a b : Schema) : Verdict :=
   if subsumes a b then .compatible
   else
-    match (candidates a b).find? (IsWitness a b) with
+    match checkedWitness a b with
     | some w => .incompatible w
     | none => .unknown
 
@@ -724,37 +827,40 @@ theorem check_compatible_sound {a b : Schema} (h : check a b = .compatible) :
   unfold check at h
   split at h
   · exact subsumes_sound ‹_›
-  · cases hfind : (candidates a b).find? (IsWitness a b) <;> simp [hfind] at h
+  · cases hfind : checkedWitness a b <;> simp [hfind] at h
+
+/-- The final value, not merely the generator's original proposal, passes
+all three executable witness gates. -/
+theorem check_incompatible_isWitness {a b : Schema} {w : JVal}
+    (h : check a b = .incompatible w) : IsWitness a b w = true := by
+  unfold check at h
+  split at h
+  · cases h
+  · unfold checkedWitness at h
+    cases hi : initialWitness a b with
+    | none => simp [hi] at h
+    | some v =>
+      simp [hi] at h
+      cases hf : [WitnessSearch.minimize (IsWitness a b) v, v].find? (IsWitness a b) with
+      | none => simp [hf] at h
+      | some u =>
+        simp [hf] at h
+        cases h
+        exact List.find?_some hf
 
 theorem check_incompatible_sound {a b : Schema} {w : JVal}
     (h : check a b = .incompatible w) : Accepts a w ∧ ¬ Accepts b w := by
-  unfold check at h
-  split at h
-  · cases h
-  · cases hfind : (candidates a b).find? (IsWitness a b) with
-    | none => simp [hfind] at h
-    | some u =>
-      simp [hfind] at h
-      cases h
-      have hw : IsWitness a b w = true := List.find?_some hfind
-      simp only [IsWitness, Bool.and_eq_true, Bool.not_eq_true'] at hw
-      refine ⟨(validate_iff a w).1 hw.1.1, fun hb => ?_⟩
-      have := (validate_iff b w).2 hb
-      rw [hw.1.2] at this
-      cases this
+  have hw := check_incompatible_isWitness h
+  simp only [IsWitness, Bool.and_eq_true, Bool.not_eq_true'] at hw
+  refine ⟨(validate_iff a w).1 hw.1.1, fun hb => ?_⟩
+  have := (validate_iff b w).2 hb
+  rw [hw.1.2] at this
+  cases this
 
 theorem check_incompatible_uniqueKeys {a b : Schema} {w : JVal}
     (h : check a b = .incompatible w) : w.uniqueKeys = true := by
-  unfold check at h
-  split at h
-  · cases h
-  · cases hfind : (candidates a b).find? (IsWitness a b) with
-    | none => simp [hfind] at h
-    | some u =>
-      simp [hfind] at h
-      cases h
-      have hw : IsWitness a b w = true := List.find?_some hfind
-      simp only [IsWitness, Bool.and_eq_true] at hw
-      exact hw.2
+  have hw := check_incompatible_isWitness h
+  simp only [IsWitness, Bool.and_eq_true] at hw
+  exact hw.2
 
 end SchemaFits

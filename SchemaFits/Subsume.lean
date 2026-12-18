@@ -1,4 +1,5 @@
-import SchemaFits.ScalarSubsume
+import SchemaFits.StructuralEq
+import SchemaFits.RegexInclusion
 
 /-!
 # Recursive schema subsumption
@@ -582,32 +583,110 @@ def atomElemSchema (pref : List Schema) (items : Option Schema) (i : Nat) : Sche
 def atomPropSchema (props : List (String × Schema)) (add : Option Schema) (k : String) : Schema :=
   ((props.lookup k).orElse fun () => add).getD Schema.top
 
-/-- Computable node count of a `Schema`, used as recursion fuel for `subsumes`. -/
-def Schema.nodeCount : Schema → Nat
-  | .atom _ _ _ pref items _ cont props _ add _ _ pnames _ depSch =>
-    1 + listCount pref + optCount items +
-    (match cont with | none => 0 | some (s, _, _) => s.nodeCount) +
-    pairCount props + optCount add + optCount pnames + pairCount depSch
-  | .allOf xs | .anyOf xs | .oneOf xs => 1 + listCount xs
-  | .not s => 1 + s.nodeCount
-  | .cond ifS thenS elseS => 1 + ifS.nodeCount + optCount thenS + optCount elseS
-  | .pattern _ => 1
-  | .patProps pats _ add => 1 + patPairCount pats + optCount add
-  | .unevalProps inner u => 1 + inner.nodeCount + u.nodeCount
-  | .unevalItems inner u => 1 + inner.nodeCount + u.nodeCount
-where
-  listCount : List Schema → Nat
-    | [] => 0
-    | s :: rest => s.nodeCount + listCount rest
-  pairCount : List (String × Schema) → Nat
-    | [] => 0
-    | (_, s) :: rest => s.nodeCount + pairCount rest
-  patPairCount : List (Regex × Schema) → Nat
-    | [] => 0
-    | (_, s) :: rest => s.nodeCount + patPairCount rest
-  optCount : Option Schema → Nat
-    | none => 0
-    | some s => s.nodeCount
+/-! ## Sound atom partitions for target unions -/
+
+private def singletonKind : Kind → Kinds
+  | .null => { Kinds.none with null := true }
+  | .bool => { Kinds.none with bool := true }
+  | .int => { Kinds.none with int := true }
+  | .frac => { Kinds.none with frac := true }
+  | .str => { Kinds.none with str := true }
+  | .arr => { Kinds.none with arr := true }
+  | .obj => { Kinds.none with obj := true }
+
+private def otherKinds : List Kind := [.null, .bool, .frac, .str, .arr, .obj]
+
+private def intBand (lo hi : Option Int) : Scalar :=
+  { types := singletonKind .int
+    lower := lo.map fun z => ⟨(z : Rat), false⟩
+    upper := hi.map fun z => ⟨(z : Rat), false⟩ }
+
+private def intBands (lo : Option Int) : List Int → List Scalar
+  | [] => [intBand lo none]
+  | cut :: rest => intBand lo (some (cut - 1)) :: intBands (some cut) rest
+
+private def targetCuts : Nat → Schema → List Int
+  | 0, _ => []
+  | _ + 1, .atom s _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+    (intLo s.lower).toList ++ (intHi s.upper).toList.map (· + 1)
+  | fuel + 1, .allOf xs => xs.flatMap (targetCuts fuel)
+  | _, _ => []
+
+private def unionParts (ys : List Schema) : List Scalar :=
+  let cuts := (ys.flatMap (targetCuts 8)).eraseDups.mergeSort (· ≤ ·)
+  let others := otherKinds.map fun k => ({ types := singletonKind k } : Scalar)
+  others ++ intBands none cuts
+
+/-- Intersect only the scalar component, preserving array/object constraints. -/
+private def restrictAtom (s : Schema) (p : Scalar) : Schema :=
+  match s with
+  | .atom b m e pref i u c pr r a minP maxP pn dr ds =>
+    .atom (mergeScalar b p) m e pref i u c pr r a minP maxP pn dr ds
+  | _ => s
+
+private theorem intBand_accepts {lo hi : Option Int} {z : Int}
+    (hl : ∀ l, lo = some l → l ≤ z) (hh : ∀ h, hi = some h → z ≤ h) :
+    ScalarAccepts (intBand lo hi) (.num (z : Rat)) := by
+  refine ⟨by simp [intBand, singletonKind, JVal.kind, Kinds.allows], ?_,
+    by simp, by simp, by simp [intBand]⟩
+  intro q hq
+  cases hq
+  constructor
+  · cases h : lo with
+    | none => trivial
+    | some l => exact Rat.intCast_le_intCast.mpr (hl l h)
+  · cases h : hi with
+    | none => trivial
+    | some l => exact Rat.intCast_le_intCast.mpr (hh l h)
+
+private theorem intBands_cover (cuts : List Int) (lo : Option Int) (z : Int)
+    (hl : ∀ l, lo = some l → l ≤ z) :
+    ∃ p ∈ intBands lo cuts, ScalarAccepts p (.num (z : Rat)) := by
+  induction cuts generalizing lo with
+  | nil => exact ⟨intBand lo none, by simp [intBands], intBand_accepts hl (by simp)⟩
+  | cons cut rest ih =>
+    by_cases hlt : z < cut
+    · exact ⟨intBand lo (some (cut - 1)), by simp [intBands],
+        intBand_accepts hl (by intro h e; cases e; omega)⟩
+    · obtain ⟨p, hp, ha⟩ := ih (some cut) (by intro l h; cases h; omega)
+      exact ⟨p, by simp [intBands, hp], ha⟩
+
+private theorem kindOnly_accepts (v : JVal) :
+    ScalarAccepts { types := singletonKind v.kind } v := by
+  refine ⟨?_, fun _ _ => ⟨trivial, trivial⟩,
+    fun _ _ => ⟨by simp, by simp⟩, fun _ _ => ⟨by simp, by simp⟩, by simp⟩
+  cases v.kind <;> rfl
+
+private theorem unionParts_cover (ys : List Schema) (v : JVal) :
+    ∃ p ∈ unionParts ys, ScalarAccepts p v := by
+  by_cases hv : v.kind = .int
+  · cases v with
+    | num q =>
+      have hd : q.den = 1 := by
+        simp only [JVal.kind] at hv
+        split at hv <;> simp_all
+      obtain ⟨p, hp, ha⟩ := intBands_cover ((ys.flatMap (targetCuts 8)).eraseDups.mergeSort (· ≤ ·))
+        none q.num (by simp)
+      exact ⟨p, List.mem_append_right _ hp, by rwa [← rat_eq_intCast_of_den_eq_one hd] at ha⟩
+    | _ => simp [JVal.kind] at hv
+  · refine ⟨_, List.mem_append_left _ (List.mem_map.mpr ⟨v.kind, ?_, rfl⟩), kindOnly_accepts v⟩
+    cases hkind : v.kind <;> simp_all [otherKinds]
+
+private theorem restrictAtom_sound {s : Schema} {p : Scalar} {v : JVal}
+    (hs : Accepts s v) (hp : ScalarAccepts p v) : Accepts (restrictAtom s p) v := by
+  cases s <;> simp only [restrictAtom]
+  case atom =>
+    rw [Accepts] at hs ⊢
+    exact ⟨mergeScalar_sound hs.1 hp, hs.2⟩
+  all_goals exact hs
+
+private def regexSub (a b : Regex) : Bool :=
+  a.subsumes b || a.derivativeSubsumes b
+
+private theorem regexSub_sound {a b : Regex} (h : regexSub a b = true) :
+    ∀ cs, a.Matches cs → b.Matches cs := by
+  simp only [regexSub, Bool.or_eq_true] at h
+  exact h.elim Regex.subsumes_sound Regex.derivativeSubsumes_sound
 
 /-! ## Mutually recursive `schemaEmpty`, `disjoint`, and `subsumes` (fuel-bounded) -/
 
@@ -667,7 +746,8 @@ mutual
   def subsumesF : Nat → Schema → Schema → Bool
     | 0, _, _ => false
     | fuel + 1, a, b =>
-      if schemaEmptyF fuel a then true
+      if a.structuralEq b then true
+      else if schemaEmptyF fuel a then true
       else match a, b with
       | _, .allOf ys => ys.all (fun y => subsumesF fuel a y)
       | .anyOf xs, _ => xs.all (fun x => subsumesF fuel x b)
@@ -675,6 +755,11 @@ mutual
       | .allOf xs, _ =>
         xs.any (fun x => subsumesF fuel x b) ||
         (match mergeAtomList xs with | some m => subsumesF fuel m b | none => false)
+      | .atom .., .anyOf ys =>
+        ys.any (fun y => subsumesF fuel a y) ||
+        (let parts := unionParts ys
+         decide (parts.length ≤ 64) && parts.all fun p =>
+           schemaEmptyF fuel (restrictAtom a p) || ys.any (fun y => subsumesF fuel (restrictAtom a p) y))
       | _, .anyOf ys => ys.any (fun y => subsumesF fuel a y)
       | _, .oneOf ys =>
         match ys with
@@ -708,7 +793,7 @@ mutual
       | _, .cond ifB thenB elseB =>
         (match thenB with | none => true | some t => disjointF fuel a ifB || subsumesF fuel a t) &&
         (match elseB with | none => true | some e => subsumesF fuel a ifB || subsumesF fuel a e)
-      | .pattern rx1, .pattern rx2 => Regex.subsumes rx1 rx2
+      | .pattern rx1, .pattern rx2 => regexSub rx1 rx2
       | .atom b1 _ _ _ _ _ _ _ _ _ _ _ _ _ _, .pattern rx2 =>
         !b1.types.str ||
         (match b1.enum with
@@ -716,7 +801,7 @@ mutual
          | none => false)
       | .patProps pats1 kk1 add1, .patProps pats2 kk2 add2 =>
         let patsOk := pats2.all fun (rx2, s2) =>
-          pats1.any (fun (rx1, s1) => Regex.subsumes rx2 rx1 && subsumesF fuel s1 s2) ||
+          pats1.any (fun (rx1, s1) => regexSub rx2 rx1 && subsumesF fuel s1 s2) ||
           (kk1.isEmpty && pats1.isEmpty &&
             match add1 with | some a1 => subsumesF fuel a1 s2 | none => subsumesF fuel Schema.top s2)
         let addOk :=
@@ -725,7 +810,7 @@ mutual
           | some a2 =>
             kk1.all (fun k => kk2.contains k || pats2.any (fun (rx2, _) => rx2.matchesB k)) &&
             pats1.all (fun (rx1, s1) =>
-              subsumesF fuel s1 a2 || pats2.any (fun (rx2, _) => Regex.subsumes rx1 rx2)) &&
+              subsumesF fuel s1 a2 || pats2.any (fun (rx2, _) => regexSub rx1 rx2)) &&
             (match add1 with | none => subsumesF fuel Schema.top a2 | some a1 => subsumesF fuel a1 a2)
         patsOk && addOk
       | .atom b1 _ _ _ _ _ _ pr1 _ a1 _ _ _ _ _, .patProps pats2 kk2 add2 =>
@@ -749,8 +834,8 @@ mutual
           (max1.elim false fun m => decide (m < r1.eraseDups.length)) ||
           r1.any (fun k => schemaEmptyF fuel (atomPropSchema pr1 a1 k))
         let scalarOk :=
-          if objImp1 then scalarSub b1.withoutObj b2
-          else scalarSub b1 b2
+          if objImp1 then scalarSub (b1.tightenMultiple m1).withoutObj b2
+          else scalarSub (b1.tightenMultiple m1) b2
         let multOk := multipleOfSub b1 m1 m2
         let enumAnyOk :=
           match e2 with
@@ -851,7 +936,7 @@ def finiteEnumSubsumes (a b : Schema) : Bool :=
 
 /-- Top-level recursive subsumption check. -/
 def subsumes (a b : Schema) : Bool :=
-  finiteEnumSubsumes a b ||
+  a.structuralEq b || finiteEnumSubsumes a b ||
   subsumesF (a.nodeCount + b.nodeCount + 32) (stripUneval a) b
 
 /-! ## Soundness proofs -/
@@ -1230,6 +1315,8 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
       intro a b h v ha
       unfold subsumesF at h
       split at h
+      · exact structuralEq_sound ‹a.structuralEq b = true› v ha
+      split at h
       · rename_i hemp; exact False.elim (ihEmpty a hemp v ha)
       · cases b with
         | allOf ys =>
@@ -1257,6 +1344,21 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             · cases hml : mergeAtomList xs with
               | none => simp [hml] at hm
               | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | atom _ _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+            rw [Accepts]
+            simp only [Bool.or_eq_true] at h
+            rcases h with hsingle | hparts
+            · obtain ⟨y, hy, hsub⟩ := List.any_eq_true.mp hsingle
+              exact ⟨⟨y, hy⟩, ihSub _ y hsub v ha⟩
+            · obtain ⟨p, hp, hvp⟩ := unionParts_cover ys v
+              have hra := restrictAtom_sound ha hvp
+              simp only [Bool.and_eq_true] at hparts
+              have hpart := List.all_eq_true.mp hparts.2 p hp
+              simp only [Bool.or_eq_true] at hpart
+              rcases hpart with he | hsome
+              · exact False.elim (ihEmpty _ he v hra)
+              · obtain ⟨y, hy, hsub⟩ := List.any_eq_true.mp hsome
+                exact ⟨⟨y, hy⟩, ihSub _ y hsub v hra⟩
           | _ =>
             rw [List.any_eq_true] at h
             obtain ⟨y, hy, hsub⟩ := h
@@ -1506,16 +1608,19 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
                     | some s => exact hadd k x hx hp s had
                     | none => exact accepts_top x
                 exact ihEmpty _ hemp x hacc
+            have hTight := Scalar.tightenMultiple_sound h1s h1m
             refine ⟨?_, ?_, ?_, ?_, ?_⟩
             · cases himp : objImp1 with
               | true =>
-                change (if objImp1 = true then scalarSub b1.withoutObj b2 else scalarSub b1 b2) = true at hSc
+                change (if objImp1 = true then scalarSub (b1.tightenMultiple m1).withoutObj b2
+                  else scalarSub (b1.tightenMultiple m1) b2) = true at hSc
                 rw [himp] at hSc; simp only [ite_true] at hSc
-                exact scalarSub_sound hSc (scalarAccepts_withoutObj h1s (hNoObj himp))
+                exact scalarSub_sound hSc (scalarAccepts_withoutObj hTight (hNoObj himp))
               | false =>
-                change (if objImp1 = true then scalarSub b1.withoutObj b2 else scalarSub b1 b2) = true at hSc
+                change (if objImp1 = true then scalarSub (b1.tightenMultiple m1).withoutObj b2
+                  else scalarSub (b1.tightenMultiple m1) b2) = true at hSc
                 rw [himp] at hSc; simp only [Bool.false_eq_true, ite_false] at hSc
-                exact scalarSub_sound hSc h1s
+                exact scalarSub_sound hSc hTight
             · intro q hq; subst hq
               exact multipleOfSub_sound hMu h1s (h1m q rfl)
             · intro es2 hes2
@@ -1777,7 +1882,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
           | pattern rx1 =>
             rw [Accepts] at ha ⊢
             intro t ht
-            exact Regex.subsumes_sound h t.toList (ha t ht)
+            exact regexSub_sound h t.toList (ha t ht)
           | patProps _ _ _ | unevalProps _ _ | unevalItems _ _ => cases h
           | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
             rw [Accepts] at ha
@@ -1853,7 +1958,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
               have hp2 := hPats (rx2, s2) hmem2
               simp only [Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true] at hp2
               rcases hp2 with ⟨⟨rx1, s1⟩, hmem1, hrxsub, hssub⟩ | ⟨⟨hkk, hp1e⟩, haddsub⟩
-              · exact ihSub s1 s2 hssub x (h1p k x hkx rx1 s1 hmem1 (Regex.subsumes_sound hrxsub k.toList hmatch2))
+              · exact ihSub s1 s2 hssub x (h1p k x hkx rx1 s1 hmem1 (regexSub_sound hrxsub k.toList hmatch2))
               · have hnotkk : k ∉ kk1 := by cases kk1 <;> simp at hkk ⊢
                 have hnomatch1 : ∀ rx s, (rx, s) ∈ pats1 → ¬ rx.Matches k.toList := by
                   cases pats1 <;> simp at hp1e ⊢
@@ -1883,7 +1988,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
                 simp only [Bool.or_eq_true, List.any_eq_true] at hp1
                 rcases hp1 with hsub1 | ⟨⟨rx2, s2⟩, hmem2, hrxsub⟩
                 · exact ihSub s1 a2 hsub1 x (h1p k x hkx rx1 s1 hmem1 hmatch1)
-                · exact False.elim (hnomatch2 rx2 s2 hmem2 (Regex.subsumes_sound hrxsub k.toList hmatch1))
+                · exact False.elim (hnomatch2 rx2 s2 hmem2 (regexSub_sound hrxsub k.toList hmatch1))
               · have hnomatch1 : ∀ rx1 s1, (rx1, s1) ∈ pats1 → ¬ rx1.Matches k.toList :=
                   fun rx1 s1 hm hmt => hex1 ⟨rx1, s1, hm, hmt⟩
                 cases had1 : add1 with
@@ -2610,7 +2715,8 @@ is accepted by `b`. -/
 theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b := by
   unfold subsumes at h
   simp only [Bool.or_eq_true] at h
-  rcases h with hp | hs
+  rcases h with (heq | hp) | hs
+  · exact structuralEq_sound heq
   · exact finiteEnumSubsumes_sound hp
   · intro v ha
     exact (subsumesF_sound_all (a.nodeCount + b.nodeCount + 32)).2.2 (stripUneval a) b hs v

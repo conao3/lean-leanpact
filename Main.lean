@@ -1,4 +1,4 @@
-import SchemaFits.Cli
+import SchemaFits.OpenApi
 
 open SchemaFits.Cli
 
@@ -7,6 +7,7 @@ def version : String := "0.1.0"
 def usage : String :=
   "usage:\n" ++
   "  schemafits check [--json] [--registry FILE] OLD.json NEW.json\n" ++
+  "  schemafits openapi [--json] OLD NEW\n" ++
   "  schemafits validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json\n" ++
   "\n" ++
   "Checks that every JSON instance accepted by OLD is accepted by NEW, or\n" ++
@@ -116,6 +117,24 @@ def main (args : List String) : IO UInt32 := do
       match parsed.positional with
       | [oldPath, newPath] => runCheckFiles parsed.asJson parsed.registryPath oldPath newPath
       | _ => emit parsed.asJson { status := .error, message := s!"expected two schema files\n{usage}" }
+  | "openapi" :: rest =>
+    let asJson := rest.contains "--json"
+    match parseFlags rest with
+    | .error e => emit asJson {status := .error, message := e}
+    | .ok cfg =>
+      if cfg.registryPath.isSome then
+        return ← emit asJson {status := .error, message := "--registry is not supported for openapi"}
+      match cfg.positional with
+      | [oldFile,newFile] =>
+        match ← readText "old" oldFile, ← readText "new" newFile with
+        | .ok a, .ok b =>
+          let r := SchemaFits.OpenApi.run a b
+          if asJson then IO.println r.toJson.compress
+          else if r.status == .error then IO.eprintln r.toText
+          else IO.println r.toText
+          return r.status.exitCode
+        | .error e, _ | _, .error e => emit asJson {status := .error, message := e}
+      | _ => emit asJson {status := .error, message := s!"expected two OpenAPI documents\n{usage}"}
   | "validate" :: rest =>
     let asJsonFallback := rest.contains "--json"
     match parseFlags rest with

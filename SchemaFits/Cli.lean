@@ -1,4 +1,5 @@
-import SchemaFits.Json
+import SchemaFits.Explain
+import SchemaFits.Recursive
 
 /-!
 # Command-line driver logic
@@ -39,6 +40,8 @@ structure Outcome where
   unsupportedOld : Array String := #[]
   unsupportedNew : Array String := #[]
   message : String
+  diagnostic : Option Explain.Detail := none
+  reasonCode : Option String := none
 
 /-- The maximum JSON nesting depth accepted. -/
 def maxDepth : Nat := 512
@@ -145,11 +148,68 @@ def runValidateWith (registry : List (String × Json)) (schemaText instanceText 
 def runValidate (schemaText instanceText : String) : Outcome :=
   runValidateWith [] schemaText instanceText
 
+/-- Localization is only attempted *after* full round-trip witness verification. -/
+private def witnessed (oldText newText : String) (j : Json) : Outcome :=
+  let d := Explain.explain ((Json.parse oldText).toOption.getD .null)
+    ((Json.parse newText).toOption.getD .null) j
+  { status := .incompatible, counterexample := some j, diagnostic := some d,
+    message := "the old schema accepts this instance but the new schema rejects it" }
+
+private def unknownCode (u : Array String) : String :=
+  if u.any (fun p => p.contains " (cyclic " || p.contains " (unresolved " ||
+      p.contains " (ambiguous " || p.contains " (non-local " || p.contains "resource boundary") then
+    "reference"
+  else if u.any (fun p => p.contains "exceeds limit" || p.contains "limit " || p.contains "budget ") then
+    "resource-limit"
+  else "unsupported-keyword"
+
+private def unsupportedResult (uo un : Array String) : Outcome :=
+  let code := unknownCode (uo ++ un)
+  { status := .unknown, unsupportedOld := uo, unsupportedNew := un, reasonCode := some code,
+    message := match code with
+      | "reference" => "a reference could not be resolved or recursive inclusion was not established"
+      | "resource-limit" => "schema translation reached a resource limit"
+      | _ => "a schema uses keywords outside the supported subset" }
+
+/-- Use a small specialization only to *propose* a finite counterexample.
+The original pair is independently translated again at the exact depth of the
+serialized/reparsed instance; a bounded compatible verdict is never returned. -/
+private def recursiveWitness? (registry : List (String × Json)) (a b : Json) : Option Json := do
+  let (sa, ua) ← (JsonFront.parseSchemaWith a registry (some 1)).toOption
+  let (sb, ub) ← (JsonFront.parseSchemaWith b registry (some 1)).toOption
+  guard (ua.isEmpty && ub.isEmpty)
+  let .incompatible v := check sa sb | none
+  let j ← JsonFront.ofJVal v
+  let w ← (Json.parse j.compress >>= JsonFront.toJVal maxDepth).toOption
+  let (actualOld, uo) ← (JsonFront.parseSchemaWith a registry (some w.depth)).toOption
+  let (actualNew, un) ← (JsonFront.parseSchemaWith b registry (some w.depth)).toOption
+  guard (uo.isEmpty && un.isEmpty && IsWitness actualOld actualNew w)
+  return j
+
+/-- Trusted CLI rule for identical, well-formed documents and strictly
+guarded reference cycles under the same immutable offline registry.
+The widening rule uses the parsed certificate in Recursive.parsedIncludes_sound. -/
+private def recursiveOutcome? (registry : List (String × Json)) (ot nt : String)
+    (uo un : Array String) : Option Outcome := do
+  -- Requiring cycles on *both* sides preserves conservative processing of
+  -- an unrestricted nonrecursive source against a recursive target.
+  guard (!uo.isEmpty && !un.isEmpty && (uo ++ un).all (·.contains " (cyclic "))
+  let old ← (Json.parse ot).toOption
+  let new ← (Json.parse nt).toOption
+  guard (JsonFront.guardedReferencesSupported old registry && JsonFront.guardedReferencesSupported new registry)
+  if old == new then
+    return { status := .compatible, message := "identical supported recursive documents under the same registry" }
+  if Recursive.parsedIncludes old new then
+    return { status := .compatible, message := "all local constraints widen under strictly smaller recursive children" }
+  let w ← recursiveWitness? registry old new
+  return witnessed ot nt w
+
 /-- Run the compatibility check on two schema documents with an explicit offline
 registry. Productive recursive references in `new` are specialized ONLY when
 `old` is proved finite (`finiteCandidates? old = some vs`), at `max_{v ∈ vs} v.depth`,
-which is exact on every instance accepted by `old`; general (non-finite) sources
-never use bounded unfolding and return `unknown` on recursive cycles. -/
+which is exact on every instance accepted by `old`; general sources can be certified by recursive identity or the proven
+positive-grammar inclusion rule. Bounded expansion only proposes witnesses,
+which are rechecked on the originals at the exact serialized instance depth. -/
 def runCheckWith (registry : List (String × Json)) (oldText newText : String) : Outcome :=
   match loadSchemaWith "old" oldText registry none with
   | .error e => { status := .error, message := e }
@@ -163,8 +223,7 @@ def runCheckWith (registry : List (String × Json)) (oldText newText : String) :
     | .error e => { status := .error, message := e }
     | .ok (new, un) =>
       if !uo.isEmpty || !un.isEmpty then
-        { status := .unknown, unsupportedOld := uo, unsupportedNew := un,
-          message := "a schema uses keywords outside the supported subset" }
+        (recursiveOutcome? registry oldText newText uo un).getD (unsupportedResult uo un)
       else
         match check old new with
         | .compatible =>
@@ -177,19 +236,18 @@ def runCheckWith (registry : List (String × Json)) (oldText newText : String) :
             match Json.parse j.compress >>= JsonFront.toJVal maxDepth with
             | .ok w' =>
               if IsWitness old new w' then
-                { status := .incompatible, counterexample := some j,
-                  message := "the old schema accepts this instance but the new schema rejects it" }
+                witnessed oldText newText j
               else
                 { status := .unknown,
-                  message := "a counterexample failed round-trip serialization verification" }
+                  reasonCode := some "witness-serialization", message := "a counterexample failed round-trip serialization verification" }
             | .error _ =>
               { status := .unknown,
-                message := "a counterexample could not be re-parsed after serialization" }
+                reasonCode := some "witness-serialization", message := "a counterexample could not be re-parsed after serialization" }
           | none =>
-            { status := .unknown, message := "a counterexample was found but cannot be printed" }
+            { status := .unknown, reasonCode := some "witness-serialization", message := "a counterexample was found but cannot be printed" }
         | .unknown =>
           { status := .unknown,
-            message := "neither compatibility nor a counterexample could be established" }
+            reasonCode := some "inconclusive", message := "neither compatibility nor a counterexample could be established" }
 
 /-- Run the compatibility check on two standalone schema documents (empty registry). -/
 def runCheck (oldText newText : String) : Outcome :=
@@ -199,6 +257,12 @@ def runCheck (oldText newText : String) : Outcome :=
 def Outcome.toJson (o : Outcome) : Json :=
   Json.mkObj <|
     [("result", Json.str o.status.name), ("message", Json.str o.message)] ++
+    (o.diagnostic.toList.map (fun d => ("diagnostic", d.toJson))) ++
+    (if o.status == .unknown then
+      [("reasonCode", Json.str (o.reasonCode.getD
+        (if o.unsupportedOld.isEmpty && o.unsupportedNew.isEmpty then "inconclusive"
+         else unknownCode (o.unsupportedOld ++ o.unsupportedNew))))]
+     else []) ++
     (match o.counterexample with
      | some j => [("counterexample", j)]
      | none => []) ++
@@ -215,6 +279,14 @@ def Outcome.toText (o : Outcome) : String :=
     | none => ""
   let uns := (o.unsupportedOld.toList.map (fun p => s!"\nunsupported in old: {p}")) ++
     (o.unsupportedNew.toList.map (fun p => s!"\nunsupported in new: {p}"))
-  head ++ cex ++ String.join uns
+  let diag := match o.diagnostic with
+    | none => ""
+    | some d =>
+      let loc := match d.schemaPointer, d.instancePointer with
+        | some s, some i => s!" (new #{s}, instance #{i})"
+        | _, _ => ""
+      let values := if d.precise then s!"; expected: {d.expected.compress}; actual: {d.actual.compress}" else ""
+      s!"\nreason: {d.reason}{loc}{values}"
+  head ++ cex ++ diag ++ String.join uns
 
 end SchemaFits.Cli

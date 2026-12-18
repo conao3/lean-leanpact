@@ -634,7 +634,9 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
     (resourceRoot : Json) (resourceBaseUri : String) (resourcePath : String)
     (skipOwnId : Bool) (instanceDepth? : Option Nat)
     (visiting : List (String × String)) (path : String) (j : Json)
-    (syntaxOnly : Bool := false) :
+    (syntaxOnly : Bool := false)
+    (guardTrail : Option (List (String × String)) := none)
+    (guardPath : List (String × String) := []) :
     P Schema := do
   let st ← get
   if st.budget == 0 then
@@ -673,6 +675,13 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
         { root := curRoot, baseUri := curBaseUri, resPath := curResPath }
 
       -- Helper to resolve `$ref` (`isDynamic = false`) or `$dynamicRef` (`isDynamic = true`).
+      -- Dynamic anchor search inspects resource scopes outermost first. For
+      -- each anchor the first matching resource wins, so later repetitions
+      -- of any already-seen scope do not change this or future resolutions.
+      -- Use this finite ordered set in the key (not merely the static URI).
+      let auditKey (resourcePath fragment : String) (scope : List DynScopeEntry) : String × String :=
+        let identity : List (String × String) := (scope.map fun se => (se.resPath, se.baseUri)).eraseDups
+        (resourcePath, (Json.arr #[.str fragment, Lean.toJson identity]).compress)
       let resolveRef (isDynamic : Bool) (kwName : String) (refStr : String) : P (Option Schema) := do
         let (uriPart, fragOpt) := splitFirstChar refStr '#'
         let frag := fragOpt.getD ""
@@ -727,19 +736,24 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
                 pure none
               | some (se, am, nextScope) =>
                 let visitKey := (se.resPath, s!"#{decoded}")
-                if visiting.contains visitKey then
-                  unsupported s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
+                let key := auditKey se.resPath (s!"#{decoded}") nextScope
+                if (if guardTrail.isSome then guardPath.contains key else visiting.contains visitKey) then
+                  if guardTrail.all (·.contains key) then
+                    unsupported s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
                   pure none
                 else
                   let targetPath := s!"{se.resPath}#{decoded}"
                   let rs ← parseSchemaRec fuel' resources nextScope se.root se.baseUri se.resPath
-                    am.isRoot instanceDepth? (visitKey :: visiting) targetPath am.target
+                    am.isRoot instanceDepth? (visitKey :: visiting) targetPath am.target false
+                    (guardTrail.map (key :: ·)) (key :: guardPath)
                   pure (some rs)
             else
               -- JSON Pointer fragment (`""` or `"/..."`): identical for `$ref` and `$dynamicRef`.
               let visitKey := (entry.resPath, decoded)
-              if visiting.contains visitKey then
-                unsupported s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
+              let key := auditKey entry.resPath (decoded) tScope
+              if (if guardTrail.isSome then guardPath.contains key else visiting.contains visitKey) then
+                if guardTrail.all (·.contains key) then
+                  unsupported s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
                 pure none
               else
                 match resolvePointerChecked entry.root decoded with
@@ -750,7 +764,8 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
                 | .found target =>
                   let targetPath := if decoded.isEmpty then entry.resPath else s!"{entry.resPath}{decoded}"
                   let rs ← parseSchemaRec fuel' resources tScope entry.root entry.baseUri entry.resPath
-                    decoded.isEmpty instanceDepth? (visitKey :: visiting) targetPath target
+                    decoded.isEmpty instanceDepth? (visitKey :: visiting) targetPath target false
+                    (guardTrail.map (key :: ·)) (key :: guardPath)
                   pure (some rs)
 
       -- Check `$ref` and `$dynamicRef`; in JSON Schema 2020-12 sibling keywords apply alongside both.
@@ -775,7 +790,7 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
       -- Same-value recursive descent (does not decrease instance depth).
       let recSame (subPath : String) (subJ : Json) : P Schema :=
         parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-          false instanceDepth? visiting subPath subJ syntaxOnly
+          false instanceDepth? visiting subPath subJ syntaxOnly guardTrail guardPath
 
       -- Strictly-smaller-child recursive descent (decreases instance depth when specialized;
       -- clears `visiting` on productive depth decrease, and returns `Schema.top` at depth 0
@@ -792,7 +807,7 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
               false (some d) [] subPath subJ false
           | none =>
             parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-              false none visiting subPath subJ false
+              false none visiting subPath subJ false (guardTrail.map fun _ => []) guardPath
 
       -- Property-name recursive descent (keys are always strings, i.e. depth 0).
       let recPropName (subPath : String) (subJ : Json) : P Schema :=
@@ -807,7 +822,7 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
               false (some 0) [] subPath subJ false
           | none =>
             parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-              false none visiting subPath subJ false
+              false none visiting subPath subJ false (guardTrail.map fun _ => []) guardPath
 
       let mut types : Kinds := {}
       let mut lower : Option Bound := none
@@ -1132,6 +1147,19 @@ def parseSchemaWith (j : Json) (registry : List (String × Json) := [])
     let _ ← (parseSchemaRec maxSchemaDepth resources [] regDoc regUri s!"reg:{regUri}#" false none [] s!"reg:{regUri}#" regDoc true).run {}
   let (s, st) ← (parseSchemaRec maxSchemaDepth resources [] j "" "#" false instanceDepth? [] "#" j false).run {}
   pure (s, st.unsupported)
+
+/-- Audit static reference cycles using the ordinary parser and its validation and
+resource rules. Every reference is visited down each simple reference path. A
+back edge is permitted only if it crosses a strict instance-child descent;
+a reachable cycle of same-instance edges therefore always fails. The key also
+records the ordered distinct dynamic resource scopes affecting resolution. The
+placeholder returned at a guarded edge is discarded: it must never be used to
+infer a language inclusion. Call only after the normal syntax preflight. -/
+def guardedReferencesSupported (j : Json) (registry : List (String × Json)) : Bool :=
+  let resources := buildResources j registry
+  match (parseSchemaRec maxSchemaDepth resources [] j "" "#" false none [] "#" j false (some [])).run {} with
+  | .ok (_, st) => st.unsupported.isEmpty
+  | .error _ => false
 
 /-- Parse a standalone JSON Schema 2020-12 document (no external registry, no
 instance-depth specialization). -/

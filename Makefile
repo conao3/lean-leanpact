@@ -14,6 +14,11 @@ test: build
 # End-to-end CLI tests, cross-checked against python-jsonschema.
 cli-test: build
 	python3 -I scripts/check_cli.py $(BIN)
+	python3 -I scripts/check_core.py $(BIN)
+	python3 -I scripts/check_changes.py $(BIN)
+	python3 -I scripts/check_witness.py $(BIN)
+	python3 -I scripts/check_diagnostic.py $(BIN)
+	python3 -I scripts/check_openapi.py $(BIN)
 
 # Pinned official JSON Schema Test Suite (Draft 2020-12) validation.
 suite-test: build
@@ -28,7 +33,7 @@ check-source:
 		exit 1; \
 	fi
 	@set -eu; missing=$$(for t in $$(grep -rhE '^theorem ' SchemaFits | sed -E 's/^theorem ([^ ]+).*/\1/'); do \
-		grep -qE "^#print axioms SchemaFits\.(Examples\.)?$$t\$$" Audit.lean || echo "$$t"; \
+		grep -qE "^#print axioms SchemaFits\.((Examples|Recursive)\.)?$$t\$$" Audit.lean || echo "$$t"; \
 	done); \
 	if [ -n "$$missing" ]; then \
 		printf 'Unaudited theorems (missing #print axioms in Audit.lean):\n%s\n' "$$missing" >&2; \
