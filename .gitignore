@@ -1,0 +1,7 @@
+/.lake
+result
+result-*
+.direnv
+__pycache__/
+*.pyc
+.claude-dev

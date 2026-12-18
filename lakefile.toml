@@ -1,0 +1,15 @@
+name = "schemafits"
+version = "0.1.0"
+defaultTargets = ["SchemaFits", "schemafits"]
+testDriver = "tests"
+
+[[lean_lib]]
+name = "SchemaFits"
+
+[[lean_exe]]
+name = "schemafits"
+root = "Main"
+
+[[lean_exe]]
+name = "tests"
+root = "Tests"

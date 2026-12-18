@@ -1,0 +1,9 @@
+{
+  "type": "object",
+  "properties": {
+    "id": { "type": "integer", "minimum": 1 },
+    "email": { "type": "string", "maxLength": 254 },
+    "role": { "enum": ["admin", "member"] }
+  },
+  "required": ["id"]
+}

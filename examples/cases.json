@@ -1,0 +1,12 @@
+[
+  {"old": "age-17.json", "new": "age-18.json", "result": "incompatible", "counterexample": {"age": 17}},
+  {"old": "age-18.json", "new": "age-17.json", "result": "compatible"},
+  {"old": "user-v1.json", "new": "user-v2-required-email.json", "result": "incompatible", "counterexample": {"id": 1}},
+  {"old": "user-v2-required-email.json", "new": "user-v1.json", "result": "compatible"},
+  {"old": "user-v1.json", "new": "user-v2-widened.json", "result": "compatible"},
+  {"old": "user-v2-widened.json", "new": "user-v1.json", "result": "incompatible"},
+  {"old": "user-v1.json", "new": "user-v2-closed.json", "result": "incompatible", "counterexample": {"extra": null, "id": 1}},
+  {"old": "user-v2-closed.json", "new": "user-v1.json", "result": "compatible"},
+  {"old": "pattern.json", "new": "user-v1.json", "result": "unknown"},
+  {"old": "invalid.json", "new": "user-v1.json", "result": "error"}
+]

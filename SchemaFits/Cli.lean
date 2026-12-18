@@ -1,0 +1,106 @@
+import SchemaFits.Json
+
+/-!
+# Command-line driver logic
+
+Pure functions shared by the `schemafits` executable and the test driver.
+-/
+
+open Lean
+
+namespace SchemaFits.Cli
+
+/-- The outcome of `schemafits check`. -/
+inductive Status where
+  | compatible
+  | incompatible
+  | unknown
+  | error
+  deriving DecidableEq, Repr
+
+/-- The process exit code for a status. -/
+def Status.exitCode : Status → UInt32
+  | .compatible => 0
+  | .incompatible => 1
+  | .unknown => 2
+  | .error => 3
+
+/-- The name of a status in output. -/
+def Status.name : Status → String
+  | .compatible => "compatible"
+  | .incompatible => "incompatible"
+  | .unknown => "unknown"
+  | .error => "error"
+
+/-- Everything the CLI reports. -/
+structure Outcome where
+  status : Status
+  counterexample : Option Json := none
+  unsupportedOld : Array String := #[]
+  unsupportedNew : Array String := #[]
+  message : String
+
+/-- The maximum JSON nesting depth accepted. -/
+def maxDepth : Nat := 512
+
+/-- Parse one schema document. -/
+def loadSchema (label text : String) : Except String (Schema × Array String) := do
+  let j ← match Json.parse text with
+    | .ok j => pure j
+    | .error e => throw s!"{label}: invalid JSON: {e}"
+  -- Reject over-deep documents up front.
+  let _ ← match JsonFront.toJVal maxDepth j with
+    | .ok v => pure v
+    | .error e => throw s!"{label}: {e}"
+  match JsonFront.parseSchema j with
+  | .ok r => pure r
+  | .error e => throw s!"{label}: invalid schema: {e}"
+
+/-- Run the check on two schema documents given as text. -/
+def runCheck (oldText newText : String) : Outcome :=
+  match loadSchema "old" oldText, loadSchema "new" newText with
+  | .error e, _ => { status := .error, message := e }
+  | _, .error e => { status := .error, message := e }
+  | .ok (old, uo), .ok (new, un) =>
+    if !uo.isEmpty || !un.isEmpty then
+      { status := .unknown, unsupportedOld := uo, unsupportedNew := un,
+        message := "a schema uses keywords outside the supported subset" }
+    else
+      match check old new with
+      | .compatible =>
+        { status := .compatible,
+          message := "every instance accepted by the old schema is accepted by the new schema" }
+      | .incompatible w =>
+        match JsonFront.ofJVal w with
+        | some j =>
+          { status := .incompatible, counterexample := some j,
+            message := "the old schema accepts this instance but the new schema rejects it" }
+        | none =>
+          { status := .unknown, message := "a counterexample was found but cannot be printed" }
+      | .unknown =>
+        { status := .unknown,
+          message := "neither compatibility nor a counterexample could be established" }
+
+/-- Machine-readable output. -/
+def Outcome.toJson (o : Outcome) : Json :=
+  Json.mkObj <|
+    [("result", Json.str o.status.name), ("message", Json.str o.message)] ++
+    (match o.counterexample with
+     | some j => [("counterexample", j)]
+     | none => []) ++
+    (if o.unsupportedOld.isEmpty && o.unsupportedNew.isEmpty then []
+     else [("unsupported", Json.mkObj [
+       ("old", Json.arr (o.unsupportedOld.map Json.str)),
+       ("new", Json.arr (o.unsupportedNew.map Json.str))])])
+
+/-- Human-readable output. -/
+def Outcome.toText (o : Outcome) : String :=
+  let head := s!"{o.status.name}: {o.message}"
+  let cex := match o.counterexample with
+    | some j => s!"\ncounterexample: {j.compress}"
+    | none => ""
+  let uns := (o.unsupportedOld.toList.map (fun p => s!"\nunsupported in old: {p}")) ++
+    (o.unsupportedNew.toList.map (fun p => s!"\nunsupported in new: {p}"))
+  head ++ cex ++ String.join uns
+
+end SchemaFits.Cli

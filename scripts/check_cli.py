@@ -1,0 +1,237 @@
+"""End-to-end tests for the schemafits CLI.
+
+Runs the binary on examples/cases.json and on error cases, and cross-checks
+every verdict against an independent validator (python-jsonschema,
+Draft 2020-12):
+
+* an `incompatible` counterexample must be valid under OLD and invalid under NEW;
+* a `compatible` verdict is fuzzed: no sampled instance may be valid under OLD
+  and invalid under NEW.
+
+Usage: python3 -I scripts/check_cli.py path/to/schemafits
+"""
+
+import json
+import pathlib
+import random
+import subprocess
+import sys
+import tempfile
+
+from jsonschema import Draft202012Validator
+
+ROOT = pathlib.Path(__file__).resolve().parent.parent
+EXAMPLES = ROOT / "examples"
+EXIT = {"compatible": 0, "incompatible": 1, "unknown": 2, "error": 3}
+FUZZ_SAMPLES = 3000
+
+failures = []
+
+
+def fail(msg):
+    failures.append(msg)
+    print("FAIL " + msg, file=sys.stderr)
+
+
+def run(binary, *args):
+    p = subprocess.run([binary, *args], capture_output=True, text=True)
+    return p.returncode, p.stdout, p.stderr
+
+
+def valid(schema, inst):
+    return Draft202012Validator(schema).is_valid(inst)
+
+
+def subschemas(schema):
+    out = [schema]
+    if isinstance(schema, dict):
+        out += list(schema.get("properties", {}).values())
+        if "additionalProperties" in schema:
+            out.append(schema["additionalProperties"])
+    return [s for s in out if isinstance(s, dict)]
+
+
+def probes(schemas):
+    nums = {0, 1, -1, 0.5, -0.5, 2, 100}
+    lens = {0, 1, 2}
+    enums = []
+    for s in schemas:
+        for sub in subschemas(s):
+            for k in ("minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum"):
+                if k in sub:
+                    v = sub[k]
+                    nums |= {v, v - 1, v + 1, v - 0.5, v + 0.5}
+            for k in ("minLength", "maxLength", "minItems", "maxItems"):
+                if k in sub:
+                    lens |= {sub[k], sub[k] + 1, max(sub[k] - 1, 0)}
+            enums += sub.get("enum", [])
+            if "const" in sub:
+                enums.append(sub["const"])
+    return sorted(nums), sorted(lens), enums
+
+
+def keys_of(schemas):
+    ks = {"extra"}
+    for s in schemas:
+        if isinstance(s, dict):
+            ks |= set(s.get("properties", {}))
+            ks |= set(s.get("required", []))
+    return sorted(ks)
+
+
+def random_scalar(rng, nums, lens, enums):
+    c = rng.randrange(8)
+    if c == 0:
+        return None
+    if c == 1:
+        return rng.choice([True, False])
+    if c in (2, 3):
+        return rng.choice(nums)
+    if c == 4:
+        return "a" * rng.choice(lens)
+    if c == 5:
+        return [None] * rng.choice(lens)
+    if c == 6 and enums:
+        return rng.choice(enums)
+    return {}
+
+
+def random_instance(rng, schemas):
+    nums, lens, enums = probes(schemas)
+    if rng.random() < 0.3:
+        return random_scalar(rng, nums, lens, enums)
+    keys = keys_of(schemas)
+    return {k: random_scalar(rng, nums, lens, enums) for k in keys if rng.random() < 0.6}
+
+
+def cross_check(label, old, new, out):
+    result = out["result"]
+    if result == "incompatible":
+        w = out["counterexample"]
+        if not valid(old, w):
+            fail(f"{label}: counterexample {w!r} rejected by OLD (jsonschema)")
+        if valid(new, w):
+            fail(f"{label}: counterexample {w!r} accepted by NEW (jsonschema)")
+    elif result == "compatible":
+        rng = random.Random(label)
+        accepted = 0
+        for _ in range(FUZZ_SAMPLES):
+            inst = random_instance(rng, [old, new])
+            if valid(old, inst):
+                accepted += 1
+                if not valid(new, inst):
+                    fail(f"{label}: compatible but jsonschema finds {inst!r}")
+                    break
+        print(f"  fuzz: {accepted}/{FUZZ_SAMPLES} samples accepted by OLD, all accepted by NEW")
+
+
+def check_case(binary, case):
+    old_p, new_p = EXAMPLES / case["old"], EXAMPLES / case["new"]
+    label = f"{case['old']} -> {case['new']}"
+    code, stdout, _ = run(binary, "check", "--json", str(old_p), str(new_p))
+    out = json.loads(stdout)
+    print(f"{label}: {out['result']} (exit {code})"
+          + (f" {json.dumps(out['counterexample'])}" if "counterexample" in out else ""))
+    if out["result"] != case["result"]:
+        fail(f"{label}: result {out['result']}, expected {case['result']}")
+    if code != EXIT[case["result"]]:
+        fail(f"{label}: exit {code}, expected {EXIT[case['result']]}")
+    if "counterexample" in case and out.get("counterexample") != case["counterexample"]:
+        fail(f"{label}: counterexample {out.get('counterexample')!r}, expected {case['counterexample']!r}")
+    if out["result"] in ("compatible", "incompatible"):
+        cross_check(label, json.loads(old_p.read_text()), json.loads(new_p.read_text()), out)
+    # The text mode must agree on the exit status.
+    code_text, _, _ = run(binary, "check", str(old_p), str(new_p))
+    if code_text != code:
+        fail(f"{label}: text mode exit {code_text} differs from JSON mode {code}")
+
+
+PAIRS = [
+    ({"type": "integer", "minimum": 17}, {"type": "integer", "minimum": 18}),
+    ({"type": "integer", "minimum": 18}, {"type": "integer", "minimum": 17}),
+    ({"type": "number", "exclusiveMinimum": 0, "maximum": 1.5}, {"type": "number", "minimum": 0, "maximum": 2}),
+    ({"type": "number", "minimum": 0, "maximum": 2}, {"type": "number", "exclusiveMinimum": 0, "maximum": 1.5}),
+    ({"type": "number", "minimum": 1, "exclusiveMinimum": 1}, {"type": "number", "exclusiveMinimum": 1}),
+    ({"type": ["string", "null"], "minLength": 2}, {"type": "string"}),
+    ({"type": "string", "minLength": 2, "maxLength": 4}, {"type": "string", "maxLength": 4}),
+    ({"type": "string", "maxLength": 4}, {"type": "string", "minLength": 2, "maxLength": 4}),
+    ({"enum": [1, 2.5, "x", None, True]}, {"type": ["number", "string", "null", "boolean"]}),
+    ({"enum": [1, 2.5, "x", None, True]}, {"type": ["integer", "string", "null", "boolean"]}),
+    ({"enum": [True]}, {"enum": [1]}),
+    ({"const": 0}, {"type": "integer", "maximum": 0}),
+    ({"type": "array", "minItems": 1, "maxItems": 3}, {"type": "array", "maxItems": 2}),
+    ({"type": "object", "properties": {"a": {"type": "integer"}}, "additionalProperties": False},
+     {"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "string"}}}),
+    ({"type": "object", "properties": {"a": {"type": "number"}, "b": {"type": "string"}}},
+     {"type": "object", "properties": {"a": {"type": "integer"}}, "additionalProperties": False}),
+    ({"type": "object", "additionalProperties": {"type": "integer"}},
+     {"type": "object", "properties": {"n": {"type": "integer", "minimum": 0}}, "additionalProperties": {"type": "number"}}),
+    ({"type": "object", "required": ["a", "b"]}, {"type": "object", "required": ["a"]}),
+    ({"type": "object", "required": ["a"]}, {"type": "object", "required": ["a", "b"]}),
+    ({"type": "object", "properties": {"a": False}}, {"type": "object", "properties": {"a": {"type": "string"}}}),
+    (True, {"type": "object"}),
+    (False, False),
+]
+
+
+def check_pairs(binary):
+    with tempfile.TemporaryDirectory() as d:
+        for i, (old, new) in enumerate(PAIRS):
+            op, np_ = pathlib.Path(d, f"old{i}.json"), pathlib.Path(d, f"new{i}.json")
+            op.write_text(json.dumps(old))
+            np_.write_text(json.dumps(new))
+            code, stdout, _ = run(binary, "check", "--json", str(op), str(np_))
+            out = json.loads(stdout)
+            label = f"pair {i} {json.dumps(old)} -> {json.dumps(new)}"
+            print(f"{label}: {out['result']} (exit {code})"
+                  + (f" {json.dumps(out['counterexample'])}" if "counterexample" in out else ""))
+            if code != EXIT[out["result"]]:
+                fail(f"{label}: exit {code} does not match {out['result']}")
+            if out["result"] in ("error", "unknown"):
+                fail(f"{label}: unexpected {out['result']}")
+            cross_check(label, old, new, out)
+
+
+def check_errors(binary):
+    ex = str(EXAMPLES / "age-17.json")
+    cases = [
+        ((), 3),
+        (("check",), 3),
+        (("check", ex), 3),
+        (("check", ex, ex, ex), 3),
+        (("check", "--frobnicate", ex), 3),
+        (("check", ex, str(EXAMPLES / "does-not-exist.json")), 3),
+        (("check", str(EXAMPLES / "invalid.json"), ex), 3),
+        (("--help",), 0),
+        (("--version",), 0),
+    ]
+    for args, want in cases:
+        code, _, _ = run(binary, *args)
+        shown = [a.replace(str(ROOT) + "/", "") for a in args]
+        print(f"args {shown}: exit {code}")
+        if code != want:
+            fail(f"args {shown}: exit {code}, expected {want}")
+    code, stdout, _ = run(binary, "check", "--json", ex, str(EXAMPLES / "does-not-exist.json"))
+    out = json.loads(stdout)
+    if code != 3 or out["result"] != "error":
+        fail("--json error output")
+    code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "pattern.json"), ex)
+    out = json.loads(stdout)
+    if out.get("unsupported", {}).get("old") != ["#/properties/email/pattern"]:
+        fail(f"unsupported keyword report: {out!r}")
+
+
+def main():
+    binary = sys.argv[1]
+    for case in json.loads((EXAMPLES / "cases.json").read_text()):
+        check_case(binary, case)
+    check_pairs(binary)
+    check_errors(binary)
+    if failures:
+        print(f"{len(failures)} failure(s)", file=sys.stderr)
+        sys.exit(1)
+    print("all CLI checks passed")
+
+
+if __name__ == "__main__":
+    main()
