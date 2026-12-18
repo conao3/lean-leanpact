@@ -271,6 +271,53 @@ PAIRS = [
      {"$id": "https://example.com/root",
       "$defs": {"sub": {"$id": "sub.json", "type": "integer"}},
       "$ref": "sub.json"}),
+    # Resource root relative $id applied exactly once (no double sub/ resolution)
+    ({"const": 1},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "e": {"$id": "sub/entry", "$ref": "target"},
+          "t1": {"$id": "sub/target", "const": 1},
+          "t2": {"$id": "sub/sub/target", "const": 2},
+      },
+      "$ref": "sub/entry"}),
+    ({"const": 2},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "e": {"$id": "sub/entry", "$ref": "target"},
+          "t1": {"$id": "sub/target", "const": 1},
+          "t2": {"$id": "sub/sub/target", "const": 2},
+      },
+      "$ref": "sub/entry"}),
+    # $dynamicRef / $dynamicAnchor dynamic scope
+    ({"const": ["hi"]},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "list": {
+              "$id": "list",
+              "type": "array",
+              "items": {"$dynamicRef": "#item"},
+              "$defs": {"default": {"$dynamicAnchor": "item", "type": "integer"}},
+          },
+          "strItem": {"$dynamicAnchor": "item", "type": "string"},
+      },
+      "$ref": "list"}),
+    ({"const": [1]},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "list": {
+              "$id": "list",
+              "type": "array",
+              "items": {"$dynamicRef": "#item"},
+              "$defs": {"default": {"$dynamicAnchor": "item", "type": "integer"}},
+          },
+          "strItem": {"$dynamicAnchor": "item", "type": "string"},
+      },
+      "$ref": "list"}),
+    # Productive recursive $ref with finite const source (exact at instance depth)
+    ({"const": {"a": {"a": {}}}},
+     {"type": "object", "properties": {"a": {"$ref": "#"}}}),
+    ({"const": {"a": {"a": 1}}},
+     {"type": "object", "properties": {"a": {"$ref": "#"}}}),
 ]
 
 
@@ -320,12 +367,59 @@ def check_errors(binary):
     if code != 1 or out["result"] != "incompatible" or out.get("counterexample") != {}:
         fail(f"unevaluated.json check: {out!r}")
     with tempfile.TemporaryDirectory() as td:
-        dyn = pathlib.Path(td) / "dyn.json"
-        dyn.write_text(json.dumps({"$dynamicRef": "#meta"}))
-        code, stdout, _ = run(binary, "check", "--json", str(dyn), ex)
+        td_p = pathlib.Path(td)
+        # Unsupported draft-07 array items reports unknown
+        arr_items = td_p / "arr-items.json"
+        arr_items.write_text(json.dumps({"items": [{"type": "string"}]}))
+        code, stdout, _ = run(binary, "check", "--json", str(arr_items), ex)
         out = json.loads(stdout)
-        if code != 2 or out.get("unsupported", {}).get("old") != ["#/$dynamicRef"]:
+        if code != 2 or out.get("unsupported", {}).get("old") != ["#/items (draft-07 array items not supported; use prefixItems)"]:
             fail(f"unsupported keyword report: {out!r}")
+
+        # Nonproductive cycle returns unknown even for const source and direct validate
+        nonprod = td_p / "nonprod.json"
+        nonprod.write_text(json.dumps({"$ref": "#"}))
+        const1 = td_p / "const1.json"
+        const1.write_text(json.dumps({"const": 1}))
+        inst1 = td_p / "inst1.json"
+        inst1.write_text("1")
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(nonprod))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"nonproductive cycle check should be unknown: {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", str(nonprod), str(inst1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"nonproductive cycle validate should be unknown: {stdout!r}")
+
+        # Productive cycle with NON-FINITE source MUST return unknown (never bounded unfolding)
+        obj_schema = td_p / "obj.json"
+        obj_schema.write_text(json.dumps({"type": "object"}))
+        rec_schema = td_p / "rec.json"
+        rec_schema.write_text(json.dumps({"type": "object", "properties": {"a": {"$ref": "#"}}}))
+        code, stdout, _ = run(binary, "check", "--json", str(obj_schema), str(rec_schema))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"general recursive inclusion should be unknown: {stdout!r}")
+
+        # Offline --registry resolves external URI; standalone default without --registry returns unknown
+        rem_ref = td_p / "rem.json"
+        rem_ref.write_text(json.dumps({"$ref": "https://example.test/int.json"}))
+        reg_file = td_p / "reg.json"
+        reg_file.write_text(json.dumps({"https://example.test/int.json": {"type": "integer"}}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(rem_ref))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"standalone remote $ref without --registry should be unknown: {stdout!r}")
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_file), str(const1), str(rem_ref))
+        if code != 0 or json.loads(stdout)["result"] != "compatible":
+            fail(f"remote $ref with --registry check failed: {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", "--registry", str(reg_file), str(rem_ref), str(inst1))
+        if code != 0 or json.loads(stdout)["result"] != "compatible":
+            fail(f"remote $ref with --registry validate failed: {stdout!r}")
+
+        # Unsupported Unicode category (\p{Number}) stays unknown
+        unum = td_p / "unum.json"
+        unum.write_text(json.dumps({"type": "string", "pattern": "^\\p{Number}+$"}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(unum))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"unsupported \\p{{Number}} should be unknown: {stdout!r}")
     code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unsupported-regex.json"), ex)
     out = json.loads(stdout)
     if code != 2 or out["result"] != "unknown":
@@ -355,13 +449,22 @@ def check_ecma_regex(binary):
         ("^[\\b]$", "b"),
         ("^.$", "\u2028"),
         ("^.$", "a"),
+        ("^\\p{Letter}$", "A"),
+        ("^\\p{Letter}$", "π"),
+        ("^\\p{Letter}$", "漢"),
+        ("^\\p{Letter}$", "𐐀"),
+        ("^\\p{Letter}$", "1"),
+        ("^\\p{Letter}$", "_"),
+        ("^\\P{Letter}$", "π"),
+        ("^\\P{Letter}$", "9"),
     ]
     with tempfile.TemporaryDirectory() as d:
         op, np_ = pathlib.Path(d, "old.json"), pathlib.Path(d, "new.json")
         for pat, s in cases:
+            flags = "u" if "\\p{" in pat or "\\P{" in pat else ""
             js = subprocess.run(
-                [node, "-e", "const [p, s] = JSON.parse(process.argv[1]); process.stdout.write(new RegExp(p).test(s) ? '1' : '0');",
-                 json.dumps([pat, s])],
+                [node, "-e", "const [p, f, s] = JSON.parse(process.argv[1]); process.stdout.write(new RegExp(p, f).test(s) ? '1' : '0');",
+                 json.dumps([pat, flags, s])],
                 capture_output=True, text=True, check=True,
             )
             ecma_match = js.stdout == "1"
@@ -371,7 +474,29 @@ def check_ecma_regex(binary):
             want = 0 if ecma_match else 1
             if code != want:
                 fail(f"ECMA-262 mismatch for pattern={pat!r} str={s!r}: node={ecma_match}, schemafits exit={code} {stdout}")
-    print(f"ECMA-262 Node.js cross-check passed ({len(cases)} cases)")
+    # Full 0x0000..0x10FFFF range check of SchemaFits/UnicodeLetter.lean against Node.js /^\p{Letter}$/u
+    import re
+    ufile = (ROOT / "SchemaFits" / "UnicodeLetter.lean").read_text()
+    lean_ranges = [[int(a, 16), int(b, 16)] for a, b in re.findall(r"Char\.ofNat 0x([0-9A-Fa-f]+), Char\.ofNat 0x([0-9A-Fa-f]+)", ufile)]
+    js_verify = subprocess.run(
+        [node, "-e", """
+const leanRanges = JSON.parse(process.argv[1]);
+const re = /^\\p{Letter}$/u;
+let ri = 0, mismatches = 0;
+for (let cp = 0; cp <= 0x10FFFF; cp++) {
+  if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+  while (ri < leanRanges.length && leanRanges[ri][1] < cp) ri++;
+  const inLean = ri < leanRanges.length && leanRanges[ri][0] <= cp && cp <= leanRanges[ri][1];
+  const inNode = re.test(String.fromCodePoint(cp));
+  if (inLean !== inNode) { mismatches++; break; }
+}
+process.stdout.write(String(mismatches));
+""", json.dumps(lean_ranges)],
+        capture_output=True, text=True, check=True,
+    )
+    if js_verify.stdout != "0":
+        fail(f"UnicodeLetter.lean mismatches Node.js /^\\p{{Letter}}$/u across 0x0000..0x10FFFF")
+    print(f"ECMA-262 Node.js cross-check passed ({len(cases)} cases + full 0x0000..0x10FFFF \\p{{Letter}} table)")
 
 
 def main():

@@ -63,6 +63,27 @@ mutual
 end
 
 mutual
+  /-- Nesting depth of a JSON value: primitives, `[]`, and `{}` have depth `0`;
+  non-empty arrays and objects have depth `1 + max child depth`. -/
+  def JVal.depth : JVal → Nat
+    | .arr [] => 0
+    | .arr (x :: xs) => 1 + JVal.depthList (x :: xs)
+    | .obj [] => 0
+    | .obj (kv :: kvs) => 1 + JVal.depthMembers (kv :: kvs)
+    | _ => 0
+
+  /-- Maximum depth across array elements. -/
+  def JVal.depthList : List JVal → Nat
+    | [] => 0
+    | x :: xs => max x.depth (JVal.depthList xs)
+
+  /-- Maximum depth across object member values. -/
+  def JVal.depthMembers : List (String × JVal) → Nat
+    | [] => 0
+    | (_, x) :: kvs => max x.depth (JVal.depthMembers kvs)
+end
+
+mutual
   /-- JSON Schema value equality: exact rational equality for numbers, elementwise
   equality for arrays, and key-order-independent member equality for objects. -/
   def JVal.jsonEq : JVal → JVal → Prop

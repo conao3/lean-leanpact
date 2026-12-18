@@ -1,3 +1,5 @@
+import SchemaFits.UnicodeLetter
+
 /-!
 # Verified regular expressions (Brzozowski derivatives)
 
@@ -845,6 +847,21 @@ where
       | '\\' :: [] => none
       | c :: rest => some (.char c, rest)
 
+  parseUnicodeProp (cs : List Char) : Option (List (Char × Char) × List Char) :=
+    match cs with
+    | '{' :: rest =>
+      let (nameCs, after) := rest.span (· != '}')
+      match after with
+      | '}' :: tl =>
+        let name := String.ofList nameCs
+        if name == "Letter" || name == "L" ||
+           name == "General_Category=Letter" || name == "General_Category=L" ||
+           name == "gc=Letter" || name == "gc=L" then
+          some (unicodeLetterRanges, tl)
+        else none
+      | _ => none
+    | _ => none
+
   parseEscape (c : Char) (rest : List Char) : Option (Regex × List Char) :=
     match c with
     | 'd' => some (.charClass false digitRanges, rest)
@@ -853,14 +870,20 @@ where
     | 'W' => some (.charClass true wordRanges, rest)
     | 's' => some (.charClass false spaceRanges, rest)
     | 'S' => some (.charClass true spaceRanges, rest)
+    | 'p' => do
+      let (rs, tl) ← parseUnicodeProp rest
+      some (.charClass false rs, tl)
+    | 'P' => do
+      let (rs, tl) ← parseUnicodeProp rest
+      some (.charClass true rs, tl)
     | 't' => some (.char (Char.ofNat 0x09), rest)
     | 'n' => some (.char (Char.ofNat 0x0A), rest)
     | 'v' => some (.char (Char.ofNat 0x0B), rest)
     | 'f' => some (.char (Char.ofNat 0x0C), rest)
     | 'r' => some (.char (Char.ofNat 0x0D), rest)
     -- Only ECMA-262 SyntaxCharacter + `/` identity escapes are accepted; all
-    -- other escapes (\b, \B, \0..\9, \c, \x, \u, \p, \P, \k, unknown letters)
-    -- conservatively return `none` (`unknown`).
+    -- other escapes (\b, \B, \0..\9, \c, \x, \u, unsupported \p/\P, \k,
+    -- unknown letters) conservatively return `none` (`unknown`).
     | ch =>
       if isEcmaSyntaxEscape ch then some (.char ch, rest)
       else none
@@ -875,6 +898,9 @@ where
     | '\\' :: 'd' :: rest => some (digitRanges, none, rest)
     | '\\' :: 'w' :: rest => some (wordRanges, none, rest)
     | '\\' :: 's' :: rest => some (spaceRanges, none, rest)
+    | '\\' :: 'p' :: rest => do
+      let (rs, tl) ← parseUnicodeProp rest
+      some (rs, none, tl)
     | '\\' :: 'b' :: rest =>
       let bs := Char.ofNat 0x08
       some ([(bs, bs)], some bs, rest)

@@ -28,7 +28,7 @@ SUITE_DIR = ROOT / "tests" / "official-suite" / "tests"
 REV_FILE = ROOT / "tests" / "official-suite" / "REVISION"
 
 EXPECTED_TOTAL = 1190
-MIN_DECISIVE = 1077
+MIN_DECISIVE = 1190
 DRAFT_ORDER = {"3": 3, "4": 4, "6": 6, "7": 7, "2019": 2019, "2020": 2020, "next": 9999}
 
 
@@ -99,6 +99,7 @@ def main():
         old_p = pathlib.Path(tmp) / "old.json"
         new_p = pathlib.Path(tmp) / "new.json"
         inst_p = pathlib.Path(tmp) / "inst.json"
+        reg_p = pathlib.Path(tmp) / "reg.json"
         for f in sorted(SUITE_DIR.glob("*.json")):
             doc = json.loads(f.read_text())
             if not compat_2020(doc.get("compatibility")):
@@ -108,6 +109,11 @@ def main():
                     continue
                 schema_text = json.dumps(group["schema"])
                 new_p.write_text(schema_text)
+                ext = group.get("externalSchemas")
+                reg_args = []
+                if ext:
+                    reg_p.write_text(json.dumps(ext))
+                    reg_args = ["--registry", str(reg_p)]
                 for t in group.get("tests", []):
                     if not compat_2020(t.get("compatibility")):
                         continue
@@ -118,7 +124,7 @@ def main():
 
                     # 1. Subsumption CLI check
                     r = subprocess.run(
-                        [binary, "check", "--json", str(old_p), str(new_p)],
+                        [binary, "check", "--json", *reg_args, str(old_p), str(new_p)],
                         capture_output=True,
                         text=True,
                     )
@@ -173,7 +179,7 @@ def main():
 
                     # 2. Direct translator + executable validator check
                     rv = subprocess.run(
-                        [binary, "validate", "--json", str(new_p), str(inst_p)],
+                        [binary, "validate", "--json", *reg_args, str(new_p), str(inst_p)],
                         capture_output=True,
                         text=True,
                     )

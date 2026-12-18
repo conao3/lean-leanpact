@@ -66,10 +66,26 @@ incompatible: the old schema accepts this instance but the new schema rejects it
 counterexample: {"extra":null,"id":1}
 
 $ nix run . -- check examples/unevaluated.json examples/user-v1.json
+incompatible: the old schema accepts this instance but the new schema rejects it
+counterexample: {}
+$ echo $?
+1
+
+$ nix run . -- check examples/unsupported-regex.json examples/user-v1.json
 unknown: a schema uses keywords outside the supported subset
-unsupported in old: #/unevaluatedProperties
+unsupported in old: #/pattern (regex outside verified subset)
 $ echo $?
 2
+```
+
+You can also validate a single JSON instance directly against a schema with
+`validate` (using the verified executable validator), and pass an explicit
+offline URI-to-schema registry JSON file (`{ "https://...": <schema>, ... }`)
+via `--registry FILE` (no network fetching ever occurs):
+
+```console
+$ nix run . -- validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json
+$ nix run . -- check [--json] [--registry FILE] OLD.json NEW.json
 ```
 
 ### Output for CI
@@ -80,7 +96,9 @@ $ echo $?
 $ nix run . -- check --json examples/age-17.json examples/age-18.json
 {"counterexample":{"age":17},"message":"the old schema accepts this instance but the new schema rejects it","result":"incompatible"}
 $ nix run . -- check --json examples/unevaluated.json examples/user-v1.json
-{"message":"a schema uses keywords outside the supported subset","result":"unknown","unsupported":{"new":[],"old":["#/unevaluatedProperties"]}}
+{"counterexample":{},"message":"the old schema accepts this instance but the new schema rejects it","result":"incompatible"}
+$ nix run . -- check --json examples/unsupported-regex.json examples/user-v1.json
+{"message":"a schema uses keywords outside the supported subset","result":"unknown","unsupported":{"new":[],"old":["#/pattern (regex outside verified subset)"]}}
 ```
 
 | Exit | `result`       | Meaning                                                                  |
@@ -103,12 +121,12 @@ arbitrarily nested object using these keywords:
 | -------- | ------------------ |
 | Types & values | `type` (string or array of unique types), `enum` (including empty `enum: []`, denoting the empty language) and `const` (arbitrary JSON values, including arrays and objects) |
 | Numbers | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` (exact rationals; integer tightening such as `exclusiveMinimum: 0` ≡ `minimum: 1` is proved) |
-| Strings | `minLength`, `maxLength`, `pattern` (verified ECMA-262 regular-expression subset over Unicode `Char`: exact 25-codepoint `WhiteSpace ∪ LineTerminator` `\s`/`\S`, LineTerminator-excluding `.`, `\t`/`\n`/`\v`/`\f`/`\r`, class backspace `[\b]`, SyntaxCharacter identity escapes) |
+| Strings | `minLength`, `maxLength`, `pattern` (verified ECMA-262 regular-expression subset over Unicode `Char`: exact 25-codepoint `WhiteSpace ∪ LineTerminator` `\s`/`\S`, LineTerminator-excluding `.`, `\t`/`\n`/`\v`/`\f`/`\r`, class backspace `[\b]`, Unicode 17.0 `General_Category=Letter` (`\p{Letter}`/`\p{L}`/`\P{Letter}`/`\P{L}`), SyntaxCharacter identity escapes) |
 | Arrays | `minItems`, `maxItems`, `prefixItems`, `items`, `uniqueItems`, `contains`, `minContains`, `maxContains` |
 | Objects | `properties` (recursively nested), `patternProperties`, `required`, `additionalProperties` (including full `properties` + `patternProperties` + `additionalProperties` interaction), `minProperties`, `maxProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas` |
 | Composition & conditionals | `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` |
-| References & scoping | Local JSON Pointer `$ref` (`#` and `#/...` with RFC 6901 `~0`/`~1` and URI percent-decoding), local `$anchor` (`#name` within the target `$id` resource), in-document embedded `$id` schema resources (RFC 3986 URI resolution), `$defs` / `definitions`, sibling keywords alongside `$ref`, nested `$id` resource scoping |
-| Unevaluated applicators | `unevaluatedProperties` and `unevaluatedItems` with Draft 2020-12 annotation tracking across `properties`, `patternProperties`, `additionalProperties`, `dependentSchemas`, `prefixItems`, `items`, `contains`, `allOf`, `anyOf`, `oneOf`, `if`/`then`/`else`, `$ref`, and nested `unevaluated*` |
+| References & scoping | Local JSON Pointer `$ref` (`#` and `#/...` with RFC 6901 `~0`/`~1` and URI percent-decoding), local `$anchor`, Draft 2020-12 `$dynamicRef`/`$dynamicAnchor` dynamic scopes, in-document embedded `$id` schema resources (RFC 3986 URI resolution), explicit offline `--registry` URI-to-schema maps (no network fetching), `$defs` / `definitions`, sibling keywords alongside `$ref`/`$dynamicRef`, nested `$id` resource scoping, and productive recursive `$ref`/`$dynamicRef` specialized at instance depth for `validate` and finite `const`/`enum` sources |
+| Unevaluated applicators | `unevaluatedProperties` and `unevaluatedItems` with Draft 2020-12 annotation tracking across `properties`, `patternProperties`, `additionalProperties`, `dependentSchemas`, `prefixItems`, `items`, `contains`, `allOf`, `anyOf`, `oneOf`, `if`/`then`/`else`, `$ref`, `$dynamicRef`, and nested `unevaluated*` |
 | Annotations (no validation effect) | `$schema` (2020-12 only), `$comment`, `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format` (annotation by default in 2020-12), `contentEncoding`, `contentMediaType`, `contentSchema`, and `x-*` extensions |
 
 ### Conservative `unknown` boundaries
@@ -116,24 +134,28 @@ arbitrarily nested object using these keywords:
 SchemaFits never silently drops a validation-affecting keyword or approximates
 semantics it cannot prove. The following always return `unknown` (exit 2):
 
-* **Unsupported keywords**: `$dynamicAnchor`, `$dynamicRef`, draft-07 tuple
-  `items` arrays, or any `$schema` other than Draft 2020-12.
+* **Unsupported keywords**: draft-07 tuple `items` arrays, or any `$schema`
+  other than Draft 2020-12.
 * **Regex features outside the verified subset**: backreferences (`\1`..`\9`),
   lookaround (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`), word boundaries
-  (`\b`, `\B` outside `[...]`), Unicode property escapes (`\p{...}`, `\P{...}`),
-  control/hex/unknown escapes (`\c`, `\x`, `\u`, `\0`..`\9`, or any non-syntax
-  letter escape — never turned into literal letters), mid-pattern anchors,
-  unescaped `{`/`}`/`]` outside classes, single quantifiers above
-  `maxQuantifierRepeat = 64`, or nested quantifiers whose total AST size exceeds
-  `maxRegexNodes = 1024`.
-* **Unsafe `$ref` / resource limits**: remote/external `$ref` not embedded as an
-  in-document `$id` resource, unresolved or ambiguous `$anchor`, cyclic `$ref`,
-  `$ref` crossing into a nested `$id` resource boundary, `$id` with a URI
-  fragment, decimal exponents (positive or negative, such as `1e10001` or
-  `1e-10001`) above `maxDecimalExponent = 10000` (detected before `Rat`
-  conversion and reported as `unknown`, not malformed input), nesting depth
-  above `maxSchemaDepth = 64` / `maxDepth = 512`, or total schema/ref node
-  expansion above `maxSchemaNodes = 4096` (guarding shared-`$ref` DAGs).
+  (`\b`, `\B` outside `[...]`), Unicode property escapes other than
+  `General_Category=Letter` / `L` (e.g. `\p{Number}`), control/hex/unknown
+  escapes (`\c`, `\x`, `\u`, `\0`..`\9`, or any non-syntax letter escape — never
+  turned into literal letters), mid-pattern anchors, unescaped `{`/`}`/`]`
+  outside classes, single quantifiers above `maxQuantifierRepeat = 64`, or
+  nested quantifiers whose total AST size exceeds `maxRegexNodes = 1024`.
+* **Unsafe `$ref` / resource limits**: external/remote `$ref` not present in the
+  document or explicit `--registry` (standalone default has an empty registry
+  and never fetches over the network), unresolved or ambiguous `$anchor` /
+  `$dynamicAnchor`, nonproductive cyclic `$ref`/`$dynamicRef`, productive
+  recursive `$ref`/`$dynamicRef` when the source schema is non-finite (bounded
+  unfolding is never used to claim general inclusion), `$ref` crossing into a
+  nested `$id` resource boundary, `$id` with a URI fragment, decimal exponents
+  (positive or negative, such as `1e10001` or `1e-10001`) above
+  `maxDecimalExponent = 10000` (detected before `Rat` conversion and reported as
+  `unknown`, not malformed input), nesting depth above `maxSchemaDepth = 64` /
+  `maxDepth = 512`, or total schema/ref node expansion above
+  `maxSchemaNodes = 4096` (guarding shared-`$ref` DAGs).
 * **Incomplete structural subsumption**: the flat scalar decision procedure is
   proved complete (`scalarSub_complete`) under its `hstrEnum` premise (when
   `a.enum = none`, `a` accepts non-empty strings, and `b.enum = some _`, the
@@ -249,27 +271,26 @@ To cover this boundary, [`scripts/check_cli.py`](scripts/check_cli.py) runs
 the built CLI and cross-checks it with an independent validator,
 [python-jsonschema](https://github.com/python-jsonschema/jsonschema)
 (`Draft202012Validator`, 4.26.0 from nixpkgs) and Node.js (ECMA-262 regex
-engine): every counterexample must be valid under OLD and invalid under NEW,
-and every `compatible` verdict is fuzzed with thousands of generated instances
-across 73 schema pairs and 12 CLI example cases.
+engine, including full `0x0000..0x10FFFF` verification of
+[`SchemaFits/UnicodeLetter.lean`](SchemaFits/UnicodeLetter.lean) against
+`/\p{Letter}/u`): every counterexample must be valid under OLD and invalid
+under NEW, and every `compatible` verdict is fuzzed with thousands of generated
+instances across 79 schema pairs and 12 CLI example cases.
 [`scripts/check_suite.py`](scripts/check_suite.py) runs all 1,190 pinned
 official Draft 2020-12 cases from
 [JSON-Schema-Test-Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite)
-(revision `b529d5fbf5e2`, vendored in `tests/official-suite/`) in both
-subsumption mode (`schemafits check`) and direct translator+validator mode
+(revision `b529d5fbf5e2`, vendored in `tests/official-suite/` with each group's
+pinned `externalSchemas` passed via offline `--registry`) in both subsumption
+mode (`schemafits check`) and direct translator+validator mode
 (`schemafits validate`), enforcing exact suite size, counterexample validity,
-and zero `check` vs `validate` mismatches: **1,077** decisive passes, **0**
-`unknown_subsumption`, **113** conservative `unknown` on unsupported features
-(`dynamicRef.json`: 48 `$dynamicRef`/`$dynamicAnchor`/remote; `id.json`: 22
-remote or cyclic `$ref`; `ref.json`: 17 remote or cyclic `$ref`;
-`unevaluatedProperties.json`: 9 cyclic `$ref` or `$dynamicRef`; `anchor.json`:
-6 remote `$ref`; `pattern.json`: 6 unsupported regex constructs;
-`patternProperties.json`: 3 `\p{Letter}` regex; `unevaluatedItems.json`: 2
-`$dynamicRef`), and **0** wrong answers or errors.
-[`Tests.lean`](Tests.lean) adds 138 parser, semantics, and verdict cases,
-including boundary, ECMA-262 regex, `$id`/`$ref`/`$anchor`, `unevaluated*`
-composition, `Accepts_jsonEq` key-order invariance, expansion-budget, empty
-`enum`, extreme-exponent, and malformed inputs.
+and zero `check` vs `validate` mismatches: **1,190 / 1,190** decisive passes,
+**0** `unknown_unsupported`, **0** `unknown_subsumption`, and **0** wrong
+answers or errors in both modes.
+[`Tests.lean`](Tests.lean) adds 148 parser, semantics, and verdict cases,
+including boundary, ECMA-262 regex, Unicode `\p{Letter}`, `$id`/`$ref`/`$anchor`/
+`$dynamicRef`/`$dynamicAnchor`, productive vs nonproductive recursion,
+`unevaluated*` composition, `Accepts_jsonEq` key-order invariance,
+expansion-budget, empty `enum`, extreme-exponent, and malformed inputs.
 
 ## The name
 
