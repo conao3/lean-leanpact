@@ -50,6 +50,12 @@ def main(binary):
                  npm_config_update_notifier='false', npm_config_audit='false',npm_config_fund='false')
         pack=json.loads(subprocess.check_output([npm,'pack','--ignore-scripts','--json','--pack-destination',t],cwd=pkg,env=env))
         tarball=t/pack[0]['filename']
+        # npm treats "dist/name.tgz" as a GitHub shorthand without the "./".
+        dist = t / 'dist'
+        dist.mkdir()
+        shutil.copy(tarball, dist)
+        subprocess.run([npm, 'publish', '--dry-run', '--ignore-scripts', '--access', 'public',
+                        f'./dist/conao3-schemafits-{ver}.tgz'], cwd=t, check=True, env=env)
         with tarfile.open(tarball) as tf:
             assert {x.name for x in tf} == {'package/'+x for x in ['package.json','README.md','LICENSE','checksums.json','lib/native.cjs','bin/schemafits.cjs']}
         installed=t/'installed'; installed.mkdir()

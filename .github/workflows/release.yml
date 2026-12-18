@@ -129,7 +129,7 @@ jobs:
       - run: |
           python3 -I packaging/release.py prepare --version "$VERSION" --dir dist --work "$RUNNER_TEMP"
           (cd dist && sha256sum -c SHA256SUMS)
-          npm publish --dry-run --ignore-scripts --access public dist/*.tgz
+          npm publish --dry-run --ignore-scripts --access public "./dist/conao3-schemafits-$VERSION.tgz"
           ruby -c dist/schemafits.rb
           mkdir smoke-native
           tar -xzf "dist/schemafits-v$VERSION-linux-x64.tar.gz" -C smoke-native
@@ -198,7 +198,7 @@ jobs:
         with: {name: release-assets, path: dist}
       - uses: actions/setup-node@v7.2.0
         with: {node-version: '24', registry-url: 'https://registry.npmjs.org', package-manager-cache: false}
-      - run: npm publish --provenance --ignore-scripts --access public "dist/conao3-schemafits-$VERSION.tgz"
+      - run: npm publish --provenance --ignore-scripts --access public "./dist/conao3-schemafits-$VERSION.tgz"
 
   github-release:
     needs: [check, tag]
