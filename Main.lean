@@ -5,20 +5,24 @@ open SchemaFits.Cli
 def version : String := "0.1.0"
 
 def usage : String :=
-  "usage: schemafits check [--json] OLD.json NEW.json\n" ++
+  "usage:\n" ++
+  "  schemafits check [--json] [--registry FILE] OLD.json NEW.json\n" ++
+  "  schemafits validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json\n" ++
   "\n" ++
-  "Checks that every JSON instance accepted by OLD is accepted by NEW.\n" ++
+  "Checks that every JSON instance accepted by OLD is accepted by NEW, or\n" ++
+  "directly validates INSTANCE against SCHEMA using the verified validator.\n" ++
   "\n" ++
   "exit status:\n" ++
-  "  0  compatible    (proved for the supported JSON Schema 2020-12 subset)\n" ++
-  "  1  incompatible  (a counterexample accepted by OLD and rejected by NEW is printed)\n" ++
-  "  2  unknown       (unsupported keywords, or no proof and no counterexample found)\n" ++
-  "  3  error         (bad arguments, unreadable file, invalid JSON or invalid schema)\n" ++
+  "  0  compatible / valid     (proved for the supported JSON Schema 2020-12 subset)\n" ++
+  "  1  incompatible / invalid (a counterexample is printed for check)\n" ++
+  "  2  unknown                (unsupported keywords, or no proof and no counterexample found)\n" ++
+  "  3  error                  (bad arguments, unreadable file, invalid JSON or invalid schema)\n" ++
   "\n" ++
   "options:\n" ++
-  "  --json     print one JSON object on stdout\n" ++
-  "  --help     show this help\n" ++
-  "  --version  show the version\n"
+  "  --json            print one JSON object on stdout\n" ++
+  "  --registry FILE   offline JSON object mapping external URIs to schemas (no network)\n" ++
+  "  --help            show this help\n" ++
+  "  --version         show the version\n"
 
 def emit (asJson : Bool) (o : Outcome) : IO UInt32 := do
   if asJson then
@@ -35,25 +39,90 @@ def readText (label path : String) : IO (Except String String) := do
   catch e =>
     pure (.error s!"{label}: cannot read {path}: {e}")
 
-def runCheckFiles (asJson : Bool) (oldPath newPath : String) : IO UInt32 := do
-  match ← readText "old" oldPath with
+private structure ParsedArgs where
+  asJson : Bool := false
+  registryPath : Option String := none
+  positional : List String := []
+
+private def parseFlags (args : List String) : Except String ParsedArgs :=
+  go args {}
+where
+  go : List String → ParsedArgs → Except String ParsedArgs
+    | [], acc => .ok acc
+    | "--json" :: rest, acc => go rest { acc with asJson := true }
+    | "--registry" :: path :: rest, acc => go rest { acc with registryPath := some path }
+    | ["--registry"], _ => .error s!"--registry requires a file path\n{usage}"
+    | a :: rest, acc =>
+      if a.startsWith "-" then
+        .error s!"unknown option '{a}'\n{usage}"
+      else
+        go rest { acc with positional := acc.positional ++ [a] }
+
+def loadRegistryFile (path? : Option String) :
+    IO (Except String (List (String × Lean.Json) × Array String)) := do
+  match path? with
+  | none => pure (.ok ([], #[]))
+  | some path =>
+    match ← readText "registry" path with
+    | .error e => pure (.error e)
+    | .ok text => pure (parseRegistry text)
+
+def runCheckFiles (asJson : Bool) (regPath? : Option String) (oldPath newPath : String) : IO UInt32 := do
+  match ← loadRegistryFile regPath? with
   | .error e => emit asJson { status := .error, message := e }
-  | .ok oldText =>
-    match ← readText "new" newPath with
-    | .error e => emit asJson { status := .error, message := e }
-    | .ok newText => emit asJson (runCheck oldText newText)
+  | .ok (reg, regUnsup) =>
+    if !regUnsup.isEmpty then
+      emit asJson {
+        status := .unknown
+        unsupportedOld := regUnsup
+        message := "registry exceeds resource limits"
+      }
+    else
+      match ← readText "old" oldPath with
+      | .error e => emit asJson { status := .error, message := e }
+      | .ok oldText =>
+        match ← readText "new" newPath with
+        | .error e => emit asJson { status := .error, message := e }
+        | .ok newText => emit asJson (runCheckWith reg oldText newText)
+
+def runValidateFiles (asJson : Bool) (regPath? : Option String) (schemaPath instancePath : String) :
+    IO UInt32 := do
+  match ← loadRegistryFile regPath? with
+  | .error e => emit asJson { status := .error, message := e }
+  | .ok (reg, regUnsup) =>
+    if !regUnsup.isEmpty then
+      emit asJson {
+        status := .unknown
+        unsupportedOld := regUnsup
+        message := "registry exceeds resource limits"
+      }
+    else
+      match ← readText "schema" schemaPath with
+      | .error e => emit asJson { status := .error, message := e }
+      | .ok schemaText =>
+        match ← readText "instance" instancePath with
+        | .error e => emit asJson { status := .error, message := e }
+        | .ok instanceText => emit asJson (runValidateWith reg schemaText instanceText)
 
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] | ["-h"] | ["help"] => IO.print usage; pure 0
   | ["--version"] => IO.println s!"schemafits {version}"; pure 0
   | "check" :: rest =>
-    let asJson := rest.contains "--json"
-    match rest.filter (· != "--json") with
-    | [oldPath, newPath] =>
-      if oldPath.startsWith "-" || newPath.startsWith "-" then
-        emit asJson { status := .error, message := s!"unknown option\n{usage}" }
-      else
-        runCheckFiles asJson oldPath newPath
-    | _ => emit asJson { status := .error, message := s!"expected two schema files\n{usage}" }
+    let asJsonFallback := rest.contains "--json"
+    match parseFlags rest with
+    | .error e => emit asJsonFallback { status := .error, message := e }
+    | .ok parsed =>
+      match parsed.positional with
+      | [oldPath, newPath] => runCheckFiles parsed.asJson parsed.registryPath oldPath newPath
+      | _ => emit parsed.asJson { status := .error, message := s!"expected two schema files\n{usage}" }
+  | "validate" :: rest =>
+    let asJsonFallback := rest.contains "--json"
+    match parseFlags rest with
+    | .error e => emit asJsonFallback { status := .error, message := e }
+    | .ok parsed =>
+      match parsed.positional with
+      | [schemaPath, instancePath] =>
+        runValidateFiles parsed.asJson parsed.registryPath schemaPath instancePath
+      | _ => emit parsed.asJson { status := .error, message := s!"expected schema and instance files\n{usage}" }
   | _ => IO.eprint usage; pure 3

@@ -3,7 +3,7 @@
 BIN := .lake/build/bin/schemafits
 LEAN_SOURCES := SchemaFits.lean SchemaFits Main.lean Tests.lean Audit.lean
 
-.PHONY: build test cli-test check-source audit audit-update format format-check check
+.PHONY: build test cli-test suite-test check-source audit audit-update format format-check check
 
 build:
 	lake build --wfail
@@ -14,6 +14,10 @@ test: build
 # End-to-end CLI tests, cross-checked against python-jsonschema.
 cli-test: build
 	python3 -I scripts/check_cli.py $(BIN)
+
+# Pinned official JSON Schema Test Suite (Draft 2020-12) validation.
+suite-test: build
+	python3 -I scripts/check_suite.py $(BIN)
 
 # Reject forbidden proof shortcuts and require every theorem to be audited.
 check-source:
@@ -52,4 +56,4 @@ format:
 format-check:
 	treefmt --ci
 
-check: format-check build test cli-test audit
+check: format-check build test cli-test suite-test audit

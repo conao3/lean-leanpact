@@ -171,6 +171,153 @@ PAIRS = [
     ({"type": "object", "properties": {"a": False}}, {"type": "object", "properties": {"a": {"type": "string"}}}),
     (True, {"type": "object"}),
     (False, False),
+    # Stage 2: recursive objects, arrays, $ref/$defs, composition, conditionals, multipleOf, object keywords
+    ({"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 18}}, "required": ["age"]}}, "required": ["user"]},
+     {"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 0}}}}, "required": ["user"]}),
+    ({"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 0}}}}},
+     {"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 18}}, "required": ["age"]}}, "required": ["user"]}),
+    ({"type": "array", "prefixItems": [{"type": "integer"}], "items": {"type": "string"}},
+     {"type": "array", "prefixItems": [{"type": "number"}], "items": {"type": ["string", "null"]}}),
+    ({"type": "array", "prefixItems": [{"type": "number"}], "items": {"type": "string"}},
+     {"type": "array", "prefixItems": [{"type": "integer"}], "items": {"type": "string"}}),
+    ({"type": "array", "uniqueItems": True}, {"type": "array"}),
+    ({"type": "array"}, {"type": "array", "uniqueItems": True}),
+    ({"type": "array", "contains": {"type": "integer"}, "minContains": 2},
+     {"type": "array", "contains": {"type": "number"}, "minContains": 1}),
+    ({"type": "integer", "multipleOf": 6}, {"type": "integer", "multipleOf": 3}),
+    ({"type": "integer", "multipleOf": 3}, {"type": "integer", "multipleOf": 6}),
+    ({"$defs": {"pos": {"type": "integer", "minimum": 1}}, "$ref": "#/$defs/pos"},
+     {"type": "integer", "minimum": 0}),
+    ({"$defs": {"a/b": {"type": "string", "minLength": 2}}, "$ref": "#/$defs/a~1b", "maxLength": 5},
+     {"type": "string", "minLength": 1}),
+    ({"allOf": [{"type": "integer", "minimum": 0}, {"type": "integer", "maximum": 10}]},
+     {"anyOf": [{"type": "integer", "maximum": 10}, {"type": "string"}]}),
+    ({"oneOf": [{"type": "integer"}, {"type": "string"}]},
+     {"type": ["integer", "string"]}),
+    ({"not": {"type": "string"}}, {"not": {"type": "string", "minLength": 1}}),
+    ({"if": {"type": "integer"}, "then": {"minimum": 10}, "else": {"type": "string"}},
+     {"if": {"type": "integer"}, "then": {"minimum": 0}, "else": {"type": ["string", "null"]}}),
+    ({"type": "object", "minProperties": 2, "maxProperties": 4},
+     {"type": "object", "minProperties": 1, "maxProperties": 5}),
+    ({"type": "object", "minProperties": 1},
+     {"type": "object", "minProperties": 2}),
+    ({"type": "object", "propertyNames": {"minLength": 3}},
+     {"type": "object", "propertyNames": {"minLength": 1}}),
+    ({"type": "object", "dependentRequired": {"a": ["b", "c"]}},
+     {"type": "object", "dependentRequired": {"a": ["b"]}}),
+    ({"type": "object", "dependentRequired": {"a": ["b"]}},
+     {"type": "object", "dependentRequired": {"a": ["b", "c"]}}),
+    # Stage 3: verified regex support (pattern and patternProperties)
+    ({"type": "string", "pattern": "^[a-z]+$"}, {"type": "string", "pattern": "^[a-z0-9]+$"}),
+    ({"type": "string", "pattern": "^[a-z0-9]+$"}, {"type": "string", "pattern": "^[a-z]+$"}),
+    ({"type": "string", "pattern": "^foo$"}, {"type": "string", "pattern": "^(foo|bar)$"}),
+    ({"type": "string", "pattern": "^(foo|bar)$"}, {"type": "string", "pattern": "^foo$"}),
+    ({"type": "string", "pattern": "^a@b$"}, {"type": "string", "pattern": "@"}),
+    ({"type": "string", "enum": ["abc", "def"]}, {"type": "string", "pattern": "^[a-z]{3}$"}),
+    ({"type": "object", "patternProperties": {"^S_": {"type": "integer"}}},
+     {"type": "object", "patternProperties": {"^S_": {"type": "number"}}}),
+    ({"type": "object", "patternProperties": {"^S_": {"type": "number"}}},
+     {"type": "object", "patternProperties": {"^S_": {"type": "integer"}}}),
+    ({"type": "object", "properties": {"id": {"type": "integer"}}, "patternProperties": {"^S_": {"type": "string"}}, "additionalProperties": False},
+     {"type": "object", "properties": {"id": {"type": "number"}}, "patternProperties": {"^S_": {"type": ["string", "null"]}}, "additionalProperties": False}),
+    # Nested $id resource scoping (both directions)
+    ({"const": {"p": "a"}},
+     {"$id": "https://example.com/root", "$defs": {"T": True},
+      "properties": {"p": {"$id": "child", "$defs": {"T": False}, "$ref": "#/$defs/T"}}}),
+    ({"$id": "https://example.com/root", "$defs": {"T": True},
+      "properties": {"p": {"$id": "child", "$defs": {"T": False}, "$ref": "#/$defs/T"}}},
+     {"const": {"p": "a"}}),
+    # ECMA-262 regex conformance (both directions)
+    ({"const": "\u00a0"}, {"type": "string", "pattern": "^\\s$"}),
+    ({"type": "string", "pattern": "^\\s$"}, {"const": "\u00a0"}),
+    ({"const": "\u000b"}, {"type": "string", "pattern": "^\\v$"}),
+    ({"type": "string", "pattern": "^\\v$"}, {"const": "f"}),
+    ({"const": "f"}, {"type": "string", "pattern": "^\\f$"}),
+    ({"type": "string", "pattern": "^\\f$"}, {"const": "f"}),
+    ({"const": "\u000c"}, {"type": "string", "pattern": "^\\f$"}),
+    ({"const": "b"}, {"type": "string", "pattern": "^[\\b]$"}),
+    ({"type": "string", "pattern": "^[\\b]$"}, {"const": "b"}),
+    ({"const": "\u0008"}, {"type": "string", "pattern": "^[\\b]$"}),
+    # Empty enum and local $anchor
+    ({"enum": []}, False),
+    (False, {"enum": []}),
+    ({"$defs": {"pos": {"$anchor": "pos", "type": "integer", "minimum": 1}}, "$ref": "#pos"},
+     {"type": "integer", "minimum": 0}),
+    # Array/object const & enum key-order invariance
+    ({"const": {"a": 1, "b": [2, 3]}}, {"const": {"b": [2, 3], "a": 1}}),
+    ({"const": {"a": 1, "b": 2}}, {"enum": [{"b": 2, "a": 1}, {"c": 3}]}),
+    # unevaluatedProperties and unevaluatedItems with composition
+    ({"const": {"a": 1, "b": "hi"}},
+     {"allOf": [{"properties": {"a": {"type": "integer"}}},
+                {"properties": {"b": {"type": "string"}}}],
+      "unevaluatedProperties": False}),
+    ({"const": {"a": 1, "extra": True}},
+     {"allOf": [{"properties": {"a": {"type": "integer"}}}],
+      "unevaluatedProperties": False}),
+    ({"const": [1, "x", True]},
+     {"prefixItems": [{"type": "integer"}],
+      "allOf": [{"contains": {"type": "string"}}],
+      "unevaluatedItems": {"type": "boolean"}}),
+    ({"const": [1, "x", 99]},
+     {"prefixItems": [{"type": "integer"}],
+      "allOf": [{"contains": {"type": "string"}}],
+      "unevaluatedItems": {"type": "boolean"}}),
+    # In-document $id resource resolution
+    ({"const": 42},
+     {"$id": "https://example.com/root",
+      "$defs": {"sub": {"$id": "sub.json", "type": "integer"}},
+      "$ref": "sub.json"}),
+    ({"const": "nope"},
+     {"$id": "https://example.com/root",
+      "$defs": {"sub": {"$id": "sub.json", "type": "integer"}},
+      "$ref": "sub.json"}),
+    # Resource root relative $id applied exactly once (no double sub/ resolution)
+    ({"const": 1},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "e": {"$id": "sub/entry", "$ref": "target"},
+          "t1": {"$id": "sub/target", "const": 1},
+          "t2": {"$id": "sub/sub/target", "const": 2},
+      },
+      "$ref": "sub/entry"}),
+    ({"const": 2},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "e": {"$id": "sub/entry", "$ref": "target"},
+          "t1": {"$id": "sub/target", "const": 1},
+          "t2": {"$id": "sub/sub/target", "const": 2},
+      },
+      "$ref": "sub/entry"}),
+    # $dynamicRef / $dynamicAnchor dynamic scope
+    ({"const": ["hi"]},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "list": {
+              "$id": "list",
+              "type": "array",
+              "items": {"$dynamicRef": "#item"},
+              "$defs": {"default": {"$dynamicAnchor": "item", "type": "integer"}},
+          },
+          "strItem": {"$dynamicAnchor": "item", "type": "string"},
+      },
+      "$ref": "list"}),
+    ({"const": [1]},
+     {"$id": "https://example.com/root",
+      "$defs": {
+          "list": {
+              "$id": "list",
+              "type": "array",
+              "items": {"$dynamicRef": "#item"},
+              "$defs": {"default": {"$dynamicAnchor": "item", "type": "integer"}},
+          },
+          "strItem": {"$dynamicAnchor": "item", "type": "string"},
+      },
+      "$ref": "list"}),
+    # Productive recursive $ref with finite const source (exact at instance depth)
+    ({"const": {"a": {"a": {}}}},
+     {"type": "object", "properties": {"a": {"$ref": "#"}}}),
+    ({"const": {"a": {"a": 1}}},
+     {"type": "object", "properties": {"a": {"$ref": "#"}}}),
 ]
 
 
@@ -215,10 +362,182 @@ def check_errors(binary):
     out = json.loads(stdout)
     if code != 3 or out["result"] != "error":
         fail("--json error output")
-    code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "pattern.json"), ex)
+    code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unevaluated.json"), ex)
     out = json.loads(stdout)
-    if out.get("unsupported", {}).get("old") != ["#/properties/email/pattern"]:
-        fail(f"unsupported keyword report: {out!r}")
+    if code != 1 or out["result"] != "incompatible" or out.get("counterexample") != {}:
+        fail(f"unevaluated.json check: {out!r}")
+    with tempfile.TemporaryDirectory() as td:
+        td_p = pathlib.Path(td)
+        # Unsupported draft-07 array items reports unknown
+        arr_items = td_p / "arr-items.json"
+        arr_items.write_text(json.dumps({"items": [{"type": "string"}]}))
+        code, stdout, _ = run(binary, "check", "--json", str(arr_items), ex)
+        out = json.loads(stdout)
+        if code != 2 or out.get("unsupported", {}).get("old") != ["#/items (draft-07 array items not supported; use prefixItems)"]:
+            fail(f"unsupported keyword report: {out!r}")
+
+        # Nonproductive cycle returns unknown even for const source and direct validate
+        nonprod = td_p / "nonprod.json"
+        nonprod.write_text(json.dumps({"$ref": "#"}))
+        const1 = td_p / "const1.json"
+        const1.write_text(json.dumps({"const": 1}))
+        inst1 = td_p / "inst1.json"
+        inst1.write_text("1")
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(nonprod))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"nonproductive cycle check should be unknown: {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", str(nonprod), str(inst1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"nonproductive cycle validate should be unknown: {stdout!r}")
+
+        # Productive cycle with NON-FINITE source MUST return unknown (never bounded unfolding)
+        obj_schema = td_p / "obj.json"
+        obj_schema.write_text(json.dumps({"type": "object"}))
+        rec_schema = td_p / "rec.json"
+        rec_schema.write_text(json.dumps({"type": "object", "properties": {"a": {"$ref": "#"}}}))
+        code, stdout, _ = run(binary, "check", "--json", str(obj_schema), str(rec_schema))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"general recursive inclusion should be unknown: {stdout!r}")
+
+        # Offline --registry resolves external URI; standalone default without --registry returns unknown
+        rem_ref = td_p / "rem.json"
+        rem_ref.write_text(json.dumps({"$ref": "https://example.test/int.json"}))
+        reg_file = td_p / "reg.json"
+        reg_file.write_text(json.dumps({"https://example.test/int.json": {"type": "integer"}}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(rem_ref))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"standalone remote $ref without --registry should be unknown: {stdout!r}")
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_file), str(const1), str(rem_ref))
+        if code != 0 or json.loads(stdout)["result"] != "compatible":
+            fail(f"remote $ref with --registry check failed: {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", "--registry", str(reg_file), str(rem_ref), str(inst1))
+        if code != 0 or json.loads(stdout)["result"] != "compatible":
+            fail(f"remote $ref with --registry validate failed: {stdout!r}")
+
+        # Unsupported Unicode category (\p{Number}) stays unknown
+        unum = td_p / "unum.json"
+        unum.write_text(json.dumps({"type": "string", "pattern": "^\\p{Number}+$"}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(unum))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"unsupported \\p{{Number}} should be unknown: {stdout!r}")
+
+        # Depth-independent invalid schema syntax checks (child & $defs) for both check and validate
+        bad_items = td_p / "bad-items.json"
+        bad_items.write_text(json.dumps({"items": {"type": "bad"}}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(bad_items))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid child schema at depth 0 check should be error (3): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", str(bad_items), str(inst1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid child schema at depth 0 validate should be error (3): exit={code} {stdout!r}")
+
+        bad_defs = td_p / "bad-defs.json"
+        bad_defs.write_text(json.dumps({"$defs": {"broken": {"type": "bad"}}}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(bad_defs))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid $defs child check should be error (3): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", str(bad_defs), str(inst1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid $defs child validate should be error (3): exit={code} {stdout!r}")
+
+        # --registry pre-parse guards for extreme exponents and excessive nesting depth
+        reg_exp = td_p / "reg-exp.json"
+        reg_exp.write_text('{"https://example.test/x":{"const":1e10001}}')
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_exp), str(const1), str(const1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"registry extreme exponent should be unknown (2): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", "--registry", str(reg_exp), str(const1), str(inst1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"registry extreme exponent validate should be unknown (2): exit={code} {stdout!r}")
+
+        reg_bad_exp = td_p / "reg-bad-exp.json"
+        reg_bad_exp.write_text('{"https://example.test/x":1e10001')
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_bad_exp), str(const1), str(const1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"malformed registry with extreme exponent should be error (3): exit={code} {stdout!r}")
+
+        reg_deep = td_p / "reg-deep.json"
+        reg_deep.write_text('{"https://example.test/x":' + '[' * 600 + ']' * 600 + '}')
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_deep), str(const1), str(const1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"registry excessive nesting should be unknown (2): exit={code} {stdout!r}")
+    code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unsupported-regex.json"), ex)
+    out = json.loads(stdout)
+    if code != 2 or out["result"] != "unknown":
+        fail(f"unsupported regex report: {out!r}")
+
+
+def check_ecma_regex(binary):
+    """Cross-check ECMA-262 regex semantics directly against Node.js when available."""
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        print("node not on PATH; skipping live ECMA-262 engine check")
+        return
+    cases = [
+        ("^\\s$", "\u00a0"),
+        ("^\\s$", "\u3000"),
+        ("^\\s$", "\ufeff"),
+        ("^\\s$", "\u2028"),
+        ("^\\s$", "a"),
+        ("^\\S$", "\u00a0"),
+        ("^\\S$", "a"),
+        ("^\\v$", "\u000b"),
+        ("^\\v$", "v"),
+        ("^\\f$", "\u000c"),
+        ("^\\f$", "f"),
+        ("^[\\b]$", "\u0008"),
+        ("^[\\b]$", "b"),
+        ("^.$", "\u2028"),
+        ("^.$", "a"),
+        ("^\\p{Letter}$", "A"),
+        ("^\\p{Letter}$", "π"),
+        ("^\\p{Letter}$", "漢"),
+        ("^\\p{Letter}$", "𐐀"),
+        ("^\\p{Letter}$", "1"),
+        ("^\\p{Letter}$", "_"),
+        ("^\\P{Letter}$", "π"),
+        ("^\\P{Letter}$", "9"),
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        op, np_ = pathlib.Path(d, "old.json"), pathlib.Path(d, "new.json")
+        for pat, s in cases:
+            flags = "u" if "\\p{" in pat or "\\P{" in pat else ""
+            js = subprocess.run(
+                [node, "-e", "const [p, f, s] = JSON.parse(process.argv[1]); process.stdout.write(new RegExp(p, f).test(s) ? '1' : '0');",
+                 json.dumps([pat, flags, s])],
+                capture_output=True, text=True, check=True,
+            )
+            ecma_match = js.stdout == "1"
+            op.write_text(json.dumps({"const": s}))
+            np_.write_text(json.dumps({"type": "string", "pattern": pat}))
+            code, stdout, _ = run(binary, "check", "--json", str(op), str(np_))
+            want = 0 if ecma_match else 1
+            if code != want:
+                fail(f"ECMA-262 mismatch for pattern={pat!r} str={s!r}: node={ecma_match}, schemafits exit={code} {stdout}")
+    # Full 0x0000..0x10FFFF range check of SchemaFits/UnicodeLetter.lean against Node.js /^\p{Letter}$/u
+    import re
+    ufile = (ROOT / "SchemaFits" / "UnicodeLetter.lean").read_text()
+    lean_ranges = [[int(a, 16), int(b, 16)] for a, b in re.findall(r"Char\.ofNat 0x([0-9A-Fa-f]+), Char\.ofNat 0x([0-9A-Fa-f]+)", ufile)]
+    js_verify = subprocess.run(
+        [node, "-e", """
+const leanRanges = JSON.parse(process.argv[1]);
+const re = /^\\p{Letter}$/u;
+let ri = 0, mismatches = 0;
+for (let cp = 0; cp <= 0x10FFFF; cp++) {
+  if (cp >= 0xD800 && cp <= 0xDFFF) continue;
+  while (ri < leanRanges.length && leanRanges[ri][1] < cp) ri++;
+  const inLean = ri < leanRanges.length && leanRanges[ri][0] <= cp && cp <= leanRanges[ri][1];
+  const inNode = re.test(String.fromCodePoint(cp));
+  if (inLean !== inNode) { mismatches++; break; }
+}
+process.stdout.write(String(mismatches));
+""", json.dumps(lean_ranges)],
+        capture_output=True, text=True, check=True,
+    )
+    if js_verify.stdout != "0":
+        fail(f"UnicodeLetter.lean mismatches Node.js /^\\p{{Letter}}$/u across 0x0000..0x10FFFF")
+    print(f"ECMA-262 Node.js cross-check passed ({len(cases)} cases + full 0x0000..0x10FFFF \\p{{Letter}} table)")
 
 
 def main():
@@ -226,6 +545,7 @@ def main():
     for case in json.loads((EXAMPLES / "cases.json").read_text()):
         check_case(binary, case)
     check_pairs(binary)
+    check_ecma_regex(binary)
     check_errors(binary)
     if failures:
         print(f"{len(failures)} failure(s)", file=sys.stderr)
