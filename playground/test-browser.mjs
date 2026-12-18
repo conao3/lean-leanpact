@@ -22,7 +22,10 @@ const pending = new Map();
 function call(method, params = {}, sid = sessionId) {
   const id = ++sequence;
   return new Promise((ok, no) => {
-    const timer = setTimeout(() => { pending.delete(id); no(Error(method + " timed out")); }, 12500);
+    // Cold CI runners can spend several seconds loading Chrome before it
+    // reads the first command. Keep the shorter deadline for later checks.
+    const timeout = method === "Target.createTarget" ? 90000 : 12500;
+    const timer = setTimeout(() => { pending.delete(id); no(Error(method + " timed out")); }, timeout);
     pending.set(id, msg => { clearTimeout(timer); if (msg.error) no(Error(JSON.stringify(msg.error))); else ok(msg.result); });
     chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId:sid}) + "\0");
   });
@@ -43,8 +46,9 @@ async function expect(state) {
 async function stop(child) {
   if (!child || child.exitCode !== null || child.signalCode !== null) return;
   const exited = once(child, "exit");
+  const force = setTimeout(() => child.kill("SIGKILL"), 5000);
   child.kill("SIGTERM");
-  await exited;
+  try { await exited; } finally { clearTimeout(force); }
 }
 try {
   server = spawn("python3", ["-B",join(root,"server.py"),"--bin",resolve(binary),"--port","0"],
@@ -60,8 +64,13 @@ try {
     "--user-data-dir=" + join(tmp,"profile"), "about:blank"],
     {stdio:["ignore","ignore","inherit","pipe","pipe"],env:{...process.env,
       TMPDIR:chromeTmp, XDG_CACHE_HOME:join(tmp,"cache"),XDG_CONFIG_HOME:join(tmp,"config")}});
-  chrome.stdio[3].on("error", () => {});
-  chrome.stdio[4].on("error", () => {});
+  function disconnected(reason) {
+    for (const done of pending.values()) done({error:{message:String(reason)}});
+    pending.clear();
+  }
+  chrome.once("exit", (code, signal) => disconnected("Chromium exited: " + (signal || code)));
+  chrome.stdio[3].on("error", disconnected);
+  chrome.stdio[4].on("error", disconnected);
   chrome.stdio[4].setEncoding("utf8").on("data", chunk => {
     wire += chunk; let end;
     while ((end = wire.indexOf("\0")) >= 0) {
