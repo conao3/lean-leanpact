@@ -84,6 +84,7 @@ import SchemaFits
 #print axioms SchemaFits.countSat_one_of_unique
 #print axioms SchemaFits.mem_of_countSat_pos
 #print axioms SchemaFits.subsumesF_sound_all
+#print axioms SchemaFits.primEnumSubsumes_sound
 #print axioms SchemaFits.subsumes_sound
 #print axioms SchemaFits.lowerB_iff
 #print axioms SchemaFits.upperB_iff

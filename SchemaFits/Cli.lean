@@ -43,18 +43,29 @@ structure Outcome where
 /-- The maximum JSON nesting depth accepted. -/
 def maxDepth : Nat := 512
 
-/-- Parse one schema document. -/
+/-- Parse one schema document. Resource limits (extreme numeric exponents and
+excessive JSON nesting depth) are reported as `unknown` (via the unsupported
+list) rather than malformed-input errors, while syntactically invalid JSON or
+invalid schemas remain errors. -/
 def loadSchema (label text : String) : Except String (Schema × Array String) := do
-  let j ← match Json.parse text with
-    | .ok j => pure j
+  -- Guard extreme numeric exponents (both positive like `1e10001` and negative
+  -- like `1e-10001`) BEFORE `Json.parse` allocates huge integers.
+  match JsonFront.sanitizeExtremeExponents text with
+  | some sanitized =>
+    match Json.parse sanitized with
+    | .ok _ =>
+      pure (Schema.top, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
     | .error e => throw s!"{label}: invalid JSON: {e}"
-  -- Reject over-deep documents up front.
-  let _ ← match JsonFront.toJVal maxDepth j with
-    | .ok v => pure v
-    | .error e => throw s!"{label}: {e}"
-  match JsonFront.parseSchema j with
-  | .ok r => pure r
-  | .error e => throw s!"{label}: invalid schema: {e}"
+  | none =>
+    let j ← match Json.parse text with
+      | .ok j => pure j
+      | .error e => throw s!"{label}: invalid JSON: {e}"
+    if JsonFront.jsonDepthExceeded maxDepth j then
+      pure (Schema.top, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+    else
+      match JsonFront.parseSchema j with
+      | .ok r => pure r
+      | .error e => throw s!"{label}: invalid schema: {e}"
 
 /-- Run the check on two schema documents given as text. -/
 def runCheck (oldText newText : String) : Outcome :=

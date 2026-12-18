@@ -632,7 +632,30 @@ def Regex.sampleStrings : Nat → Regex → List String
 /-- Predefined ECMA-262 character class ranges. -/
 def digitRanges : List (Char × Char) := [('0', '9')]
 def wordRanges : List (Char × Char) := [('0', '9'), ('A', 'Z'), ('a', 'z'), ('_', '_')]
-def spaceRanges : List (Char × Char) := [(' ', ' '), ('\t', '\t'), ('\n', '\n'), ('\r', '\r')]
+
+/-- Exact ECMA-262 `WhiteSpace ∪ LineTerminator` (25 Unicode scalar values):
+`\t` (0x09), `\n` (0x0A), `\v` (0x0B), `\f` (0x0C), `\r` (0x0D), `' '` (0x20),
+NBSP (0xA0), `Zs` (`0x1680`, `0x2000..0x200A`, `0x202F`, `0x205F`, `0x3000`),
+LS/PS (`0x2028..0x2029`), and BOM/ZWNBSP (`0xFEFF`). -/
+def spaceRanges : List (Char × Char) :=
+  [ (Char.ofNat 0x0009, Char.ofNat 0x000D)
+  , (Char.ofNat 0x0020, Char.ofNat 0x0020)
+  , (Char.ofNat 0x00A0, Char.ofNat 0x00A0)
+  , (Char.ofNat 0x1680, Char.ofNat 0x1680)
+  , (Char.ofNat 0x2000, Char.ofNat 0x200A)
+  , (Char.ofNat 0x2028, Char.ofNat 0x2029)
+  , (Char.ofNat 0x202F, Char.ofNat 0x202F)
+  , (Char.ofNat 0x205F, Char.ofNat 0x205F)
+  , (Char.ofNat 0x3000, Char.ofNat 0x3000)
+  , (Char.ofNat 0xFEFF, Char.ofNat 0xFEFF) ]
+
+/-- AST node count of a `Regex`, used to enforce a total expansion budget for
+nested quantifiers. -/
+def Regex.size : Regex → Nat
+  | .seq r1 r2 => 1 + r1.size + r2.size
+  | .alt r1 r2 => 1 + r1.size + r2.size
+  | .star r => 1 + r.size
+  | _ => 1
 
 /-- Repeat a regex `n` times. -/
 def Regex.repeatN (r : Regex) : Nat → Regex
@@ -645,21 +668,36 @@ def Regex.repeatUpTo (r : Regex) : Nat → Regex
   | 0 => .eps
   | n + 1 => Regex.mkAlt .eps (Regex.mkSeq r (r.repeatUpTo n))
 
-/-- Maximum quantifier bound `{n,m}` expanded to avoid AST blowup. -/
+/-- Maximum single quantifier bound `{n,m}` expanded. -/
 def maxQuantifierRepeat : Nat := 64
+
+/-- Maximum total AST node count allowed for a parsed regex (guards nested
+quantifiers such as `((a{10}){10}){10}`). -/
+def maxRegexNodes : Nat := 1024
+
+/-- ECMA-262 SyntaxCharacter plus `/` (safe identity escapes outside classes). -/
+def isEcmaSyntaxEscape (c : Char) : Bool :=
+  c == '^' || c == '$' || c == '\\' || c == '.' || c == '*' || c == '+' ||
+  c == '?' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' ||
+  c == '}' || c == '|' || c == '/'
 
 /-- Parse an ECMA-262 regex string into our verified `Regex` AST (with unanchored
 search semantics: wraps unanchored branches in `.*` = `star anyAll`).
 Returns `none` for any syntax or feature outside the verified regular subset
-(backreferences, lookaround, `\b`/`\B`, mid-pattern anchors, `\p{...}`, large `{n,m}`, etc.),
-so the caller reports `unknown` instead of approximating. -/
+(backreferences, lookaround, `\b`/`\B` outside classes, mid-pattern anchors,
+`\p{...}`, `\c`, `\x`, `\u`, unknown letter/digit escapes, large or deeply
+nested quantifiers exceeding `maxRegexNodes`, etc.), so the caller reports
+`unknown` instead of approximating. -/
 def Regex.parseEcma? (pat : String) : Option Regex := do
   -- Split top-level alternation `|` at paren/bracket depth 0 so `^a$|^b$` works accurately.
   let branches ← splitTopAlt pat.toList
   let parsed ← branches.mapM parseBranch
-  match parsed with
-  | [] => some .eps
-  | b :: bs => some (bs.foldl Regex.mkAlt b)
+  let combined :=
+    match parsed with
+    | [] => .eps
+    | b :: bs => bs.foldl Regex.mkAlt b
+  if combined.size > maxRegexNodes then none
+  else some combined
 where
   splitTopAlt (cs : List Char) : Option (List (List Char)) :=
     go cs 0 false [] []
@@ -727,27 +765,36 @@ where
     | 0, _ => none
     | fuel + 1, cs => do
       let (atom, rest) ← parseAtom fuel cs
-      match rest with
-      | '*' :: '?' :: tl => some (.star atom, tl) -- non-greedy has same language membership
-      | '*' :: tl => some (.star atom, tl)
-      | '+' :: '?' :: tl => some (Regex.mkSeq atom (.star atom), tl)
-      | '+' :: tl => some (Regex.mkSeq atom (.star atom), tl)
-      | '?' :: '?' :: tl => some (Regex.mkAlt .eps atom, tl)
-      | '?' :: tl => some (Regex.mkAlt .eps atom, tl)
-      | '{' :: tl =>
-        let (lo, hi?, afterBrace) ← parseBraceQuant tl
-        if lo > maxQuantifierRepeat then none
-        else
-          let afterLazy := match afterBrace with | '?' :: r => r | r => r
-          match hi? with
-          | none =>
-            -- `{lo,}`
-            some (Regex.mkSeq (atom.repeatN lo) (.star atom), afterLazy)
-          | some hi =>
-            if hi < lo || hi > maxQuantifierRepeat then none
-            else
-              some (Regex.mkSeq (atom.repeatN lo) (atom.repeatUpTo (hi - lo)), afterLazy)
-      | _ => some (atom, rest)
+      let sz := atom.size
+      if sz > maxRegexNodes then none
+      else
+        match rest with
+        | '*' :: '?' :: tl => some (.star atom, tl) -- non-greedy has same language membership
+        | '*' :: tl => some (.star atom, tl)
+        | '+' :: '?' :: tl =>
+          if 2 * sz + 2 > maxRegexNodes then none
+          else some (Regex.mkSeq atom (.star atom), tl)
+        | '+' :: tl =>
+          if 2 * sz + 2 > maxRegexNodes then none
+          else some (Regex.mkSeq atom (.star atom), tl)
+        | '?' :: '?' :: tl => some (Regex.mkAlt .eps atom, tl)
+        | '?' :: tl => some (Regex.mkAlt .eps atom, tl)
+        | '{' :: tl =>
+          let (lo, hi?, afterBrace) ← parseBraceQuant tl
+          if lo > maxQuantifierRepeat then none
+          else
+            let afterLazy := match afterBrace with | '?' :: r => r | r => r
+            match hi? with
+            | none =>
+              -- `{lo,}`
+              if (lo + 1) * (sz + 1) + 2 > maxRegexNodes then none
+              else some (Regex.mkSeq (atom.repeatN lo) (.star atom), afterLazy)
+            | some hi =>
+              if hi < lo || hi > maxQuantifierRepeat then none
+              else if hi * (sz + 2) + 2 > maxRegexNodes then none
+              else
+                some (Regex.mkSeq (atom.repeatN lo) (atom.repeatUpTo (hi - lo)), afterLazy)
+        | _ => some (atom, rest)
 
   parseDigits (cs : List Char) : Option (Nat × List Char) :=
     let ds := cs.takeWhile (fun c => '0' ≤ c && c ≤ '9')
@@ -774,7 +821,8 @@ where
     | fuel + 1, cs =>
       match cs with
       | [] => none
-      | '^' :: _ | '$' :: _ | '*' :: _ | '+' :: _ | '?' :: _ | ')' :: _ | '|' :: _ => none
+      | '^' :: _ | '$' :: _ | '*' :: _ | '+' :: _ | '?' :: _
+      | ')' :: _ | '|' :: _ | '{' :: _ | '}' :: _ | ']' :: _ => none
       | '.' :: rest => some (.anyDot, rest)
       | '(' :: '?' :: ':' :: rest =>
         -- Non-capturing group `(?:...)`
@@ -805,14 +853,17 @@ where
     | 'W' => some (.charClass true wordRanges, rest)
     | 's' => some (.charClass false spaceRanges, rest)
     | 'S' => some (.charClass true spaceRanges, rest)
-    | 'n' => some (.char '\n', rest)
-    | 'r' => some (.char '\r', rest)
-    | 't' => some (.char '\t', rest)
-    -- Backreferences, word boundaries, unicode property escapes, control escapes: unsupported
-    | 'b' | 'B' | 'p' | 'P' | 'k' | 'c' | 'x' | 'u' => none
+    | 't' => some (.char (Char.ofNat 0x09), rest)
+    | 'n' => some (.char (Char.ofNat 0x0A), rest)
+    | 'v' => some (.char (Char.ofNat 0x0B), rest)
+    | 'f' => some (.char (Char.ofNat 0x0C), rest)
+    | 'r' => some (.char (Char.ofNat 0x0D), rest)
+    -- Only ECMA-262 SyntaxCharacter + `/` identity escapes are accepted; all
+    -- other escapes (\b, \B, \0..\9, \c, \x, \u, \p, \P, \k, unknown letters)
+    -- conservatively return `none` (`unknown`).
     | ch =>
-      if '0' ≤ ch && ch ≤ '9' then none -- backreference `\1`..`\9` or `\0`
-      else some (.char ch, rest)
+      if isEcmaSyntaxEscape ch then some (.char ch, rest)
+      else none
 
   parseCharClass (cs : List Char) : Option (Regex × List Char) := do
     let (neg, rest1) := match cs with | '^' :: tl => (true, tl) | _ => (false, cs)
@@ -824,12 +875,27 @@ where
     | '\\' :: 'd' :: rest => some (digitRanges, none, rest)
     | '\\' :: 'w' :: rest => some (wordRanges, none, rest)
     | '\\' :: 's' :: rest => some (spaceRanges, none, rest)
-    | '\\' :: 'D' :: _ | '\\' :: 'W' :: _ | '\\' :: 'S' :: _ => none
-    | '\\' :: 'p' :: _ | '\\' :: 'P' :: _ | '\\' :: 'x' :: _ | '\\' :: 'u' :: _ => none
-    | '\\' :: 'n' :: rest => some ([('\n', '\n')], some '\n', rest)
-    | '\\' :: 'r' :: rest => some ([('\r', '\r')], some '\r', rest)
-    | '\\' :: 't' :: rest => some ([('\t', '\t')], some '\t', rest)
-    | '\\' :: c :: rest => some ([(c, c)], some c, rest)
+    | '\\' :: 'b' :: rest =>
+      let bs := Char.ofNat 0x08
+      some ([(bs, bs)], some bs, rest)
+    | '\\' :: 't' :: rest =>
+      let ch := Char.ofNat 0x09
+      some ([(ch, ch)], some ch, rest)
+    | '\\' :: 'n' :: rest =>
+      let ch := Char.ofNat 0x0A
+      some ([(ch, ch)], some ch, rest)
+    | '\\' :: 'v' :: rest =>
+      let ch := Char.ofNat 0x0B
+      some ([(ch, ch)], some ch, rest)
+    | '\\' :: 'f' :: rest =>
+      let ch := Char.ofNat 0x0C
+      some ([(ch, ch)], some ch, rest)
+    | '\\' :: 'r' :: rest =>
+      let ch := Char.ofNat 0x0D
+      some ([(ch, ch)], some ch, rest)
+    | '\\' :: c :: rest =>
+      if isEcmaSyntaxEscape c || c == '-' then some ([(c, c)], some c, rest)
+      else none
     | '\\' :: [] => none
     | c :: rest => some ([(c, c)], some c, rest)
 

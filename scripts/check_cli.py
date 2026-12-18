@@ -227,6 +227,22 @@ PAIRS = [
     ({"$id": "https://example.com/root", "$defs": {"T": True},
       "properties": {"p": {"$id": "child", "$defs": {"T": False}, "$ref": "#/$defs/T"}}},
      {"const": {"p": "a"}}),
+    # ECMA-262 regex conformance (both directions)
+    ({"const": "\u00a0"}, {"type": "string", "pattern": "^\\s$"}),
+    ({"type": "string", "pattern": "^\\s$"}, {"const": "\u00a0"}),
+    ({"const": "\u000b"}, {"type": "string", "pattern": "^\\v$"}),
+    ({"type": "string", "pattern": "^\\v$"}, {"const": "f"}),
+    ({"const": "f"}, {"type": "string", "pattern": "^\\f$"}),
+    ({"type": "string", "pattern": "^\\f$"}, {"const": "f"}),
+    ({"const": "\u000c"}, {"type": "string", "pattern": "^\\f$"}),
+    ({"const": "b"}, {"type": "string", "pattern": "^[\\b]$"}),
+    ({"type": "string", "pattern": "^[\\b]$"}, {"const": "b"}),
+    ({"const": "\u0008"}, {"type": "string", "pattern": "^[\\b]$"}),
+    # Empty enum and local $anchor
+    ({"enum": []}, False),
+    (False, {"enum": []}),
+    ({"$defs": {"pos": {"$anchor": "pos", "type": "integer", "minimum": 1}}, "$ref": "#pos"},
+     {"type": "integer", "minimum": 0}),
 ]
 
 
@@ -281,11 +297,54 @@ def check_errors(binary):
         fail(f"unsupported regex report: {out!r}")
 
 
+def check_ecma_regex(binary):
+    """Cross-check ECMA-262 regex semantics directly against Node.js when available."""
+    import shutil
+    node = shutil.which("node")
+    if not node:
+        print("node not on PATH; skipping live ECMA-262 engine check")
+        return
+    cases = [
+        ("^\\s$", "\u00a0"),
+        ("^\\s$", "\u3000"),
+        ("^\\s$", "\ufeff"),
+        ("^\\s$", "\u2028"),
+        ("^\\s$", "a"),
+        ("^\\S$", "\u00a0"),
+        ("^\\S$", "a"),
+        ("^\\v$", "\u000b"),
+        ("^\\v$", "v"),
+        ("^\\f$", "\u000c"),
+        ("^\\f$", "f"),
+        ("^[\\b]$", "\u0008"),
+        ("^[\\b]$", "b"),
+        ("^.$", "\u2028"),
+        ("^.$", "a"),
+    ]
+    with tempfile.TemporaryDirectory() as d:
+        op, np_ = pathlib.Path(d, "old.json"), pathlib.Path(d, "new.json")
+        for pat, s in cases:
+            js = subprocess.run(
+                [node, "-e", "const [p, s] = JSON.parse(process.argv[1]); process.stdout.write(new RegExp(p).test(s) ? '1' : '0');",
+                 json.dumps([pat, s])],
+                capture_output=True, text=True, check=True,
+            )
+            ecma_match = js.stdout == "1"
+            op.write_text(json.dumps({"const": s}))
+            np_.write_text(json.dumps({"type": "string", "pattern": pat}))
+            code, stdout, _ = run(binary, "check", "--json", str(op), str(np_))
+            want = 0 if ecma_match else 1
+            if code != want:
+                fail(f"ECMA-262 mismatch for pattern={pat!r} str={s!r}: node={ecma_match}, schemafits exit={code} {stdout}")
+    print(f"ECMA-262 Node.js cross-check passed ({len(cases)} cases)")
+
+
 def main():
     binary = sys.argv[1]
     for case in json.loads((EXAMPLES / "cases.json").read_text()):
         check_case(binary, case)
     check_pairs(binary)
+    check_ecma_regex(binary)
     check_errors(binary)
     if failures:
         print(f"{len(failures)} failure(s)", file=sys.stderr)

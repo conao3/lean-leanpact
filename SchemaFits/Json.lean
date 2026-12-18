@@ -34,6 +34,63 @@ def maxSchemaDepth : Nat := 64
 JSON Schema document (guards against exponential shared-`$ref` DAG blowups). -/
 def maxSchemaNodes : Nat := 4096
 
+/-- Scan raw JSON text (respecting string literals and escapes) for any numeric
+token whose exponent magnitude exceeds `maxDecimalExponent` (both huge positive
+exponents like `1e10001` and huge negative exponents like `1e-10001`).
+Returns `some sanitized` (with over-limit exponents replaced by `0` so the
+caller can still distinguish syntactically valid JSON from malformed JSON) when
+an extreme exponent is detected before `Lean.Json.parse` runs, or `none` when all
+exponents are within `maxDecimalExponent`. -/
+def sanitizeExtremeExponents (text : String) : Option String :=
+  let rec isDigit (c : Char) : Bool := '0' ≤ c && c ≤ '9'
+  let rec go : Nat → List Char → Bool → Bool → List Char → Bool → Option String
+    | 0, _, _, _, _, _ => none
+    | _, [], _, _, acc, found =>
+      if found then some (String.ofList acc.reverse) else none
+    | fuel + 1, '"' :: rest, false, _, acc, found =>
+      go fuel rest true false ('"' :: acc) found
+    | fuel + 1, '\\' :: c :: rest, true, _, acc, found =>
+      go fuel rest true false (c :: '\\' :: acc) found
+    | fuel + 1, '"' :: rest, true, _, acc, found =>
+      go fuel rest false false ('"' :: acc) found
+    | fuel + 1, c :: rest, true, _, acc, found =>
+      go fuel rest true false (c :: acc) found
+    | fuel + 1, c :: rest, false, afterNum, acc, found =>
+      if afterNum && (c == 'e' || c == 'E') then
+        let (signChars, rest1) :=
+          match rest with
+          | '+' :: r => (['+'], r)
+          | '-' :: r => (['-'], r)
+          | r => ([], r)
+        let digs := rest1.takeWhile isDigit
+        let rest2 := rest1.drop digs.length
+        if digs.isEmpty then
+          go fuel rest2 false false (signChars.reverse ++ (c :: acc)) found
+        else
+          let trimmed := digs.dropWhile (· == '0')
+          let tooBig :=
+            trimmed.length > 5 ||
+            match (String.ofList trimmed).toNat? with
+            | some n => n > maxDecimalExponent
+            | none => !trimmed.isEmpty
+          if tooBig then
+            go fuel rest2 false false ('0' :: (signChars.reverse ++ (c :: acc))) true
+          else
+            go fuel rest2 false false (digs.reverse ++ signChars.reverse ++ (c :: acc)) found
+      else
+        let nextAfterNum := isDigit c
+        go fuel rest false nextAfterNum (c :: acc) found
+  let cs := text.toList
+  go (cs.length + 1) cs false false [] false
+
+/-- Check whether a parsed `Json` value exceeds nesting depth `limit` without
+converting numbers to `Rat`. -/
+def jsonDepthExceeded : Nat → Json → Bool
+  | 0, _ => true
+  | fuel + 1, .arr xs => xs.any (jsonDepthExceeded fuel)
+  | fuel + 1, .obj kvs => kvs.toList.any (fun p => jsonDepthExceeded fuel p.2)
+  | _ + 1, _ => false
+
 /-- Strip all factors of `p` from `n`, returning `(count, remainder)`. -/
 def stripFactor (p : Nat) (n : Nat) : Nat × Nat :=
   let rec go (fuel : Nat) (acc : Nat) (cur : Nat) : Nat × Nat :=
@@ -288,11 +345,57 @@ def parsePrim? (path : String) : Json → P (Option Prim)
   | .str s => pure (some (.str s))
   | .arr _ | .obj _ => pure none
 
-/-- Convert a JSON value into `JVal` inside `P`. -/
+/-- Find all subschema objects in `root` that declare `"$anchor": target`
+within the same JSON Schema resource (never crossing a nested `$id` boundary
+and only traversing schema-valued keywords). -/
+def findLocalAnchors (fuel : Nat) (isRoot : Bool) (target : String) (j : Json) : List Json :=
+  match fuel with
+  | 0 => []
+  | fuel' + 1 =>
+    match j with
+    | .obj kvs =>
+      if !isRoot && hasNestedId j then []
+      else
+        let here :=
+          match kvs.get? "$anchor" with
+          | some (.str a) => if a == target then [j] else []
+          | _ => []
+        let sub := kvs.toList.flatMap fun (k, v) =>
+          match k with
+          | "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" =>
+            match v with
+            | .obj m => m.toList.flatMap fun (_, sv) => findLocalAnchors fuel' false target sv
+            | _ => []
+          | "allOf" | "anyOf" | "oneOf" | "prefixItems" =>
+            match v with
+            | .arr xs => xs.toList.flatMap (findLocalAnchors fuel' false target)
+            | _ => []
+          | "items" | "additionalProperties" | "contains" | "propertyNames"
+          | "not" | "if" | "then" | "else" =>
+            findLocalAnchors fuel' false target v
+          | _ => []
+        here ++ sub
+    | _ => []
+
+/-- Convert a JSON value into `JVal` inside `P`, reporting extreme exponents or
+excessive nesting as `unsupported` (`unknown`) instead of malformed input. -/
 def parseJValP (path : String) (j : Json) : P JVal :=
-  match toJVal maxSchemaDepth j with
-  | .ok v => pure v
-  | .error e => throw s!"{path}: {e}"
+  go maxSchemaDepth j
+where
+  go : Nat → Json → P JVal
+    | 0, _ => do
+      unsupported s!"{path} (value nesting depth exceeds limit {maxSchemaDepth})"
+      pure .null
+    | fuel + 1, j =>
+      match j with
+      | .null => pure .null
+      | .bool b => pure (.bool b)
+      | .num n => do
+        let q ← parseNum path (.num n)
+        pure (.num q)
+      | .str s => pure (.str s)
+      | .arr xs => JVal.arr <$> xs.toList.mapM (go fuel)
+      | .obj kvs => JVal.obj <$> kvs.toList.mapM (fun p => do pure (p.1, ← go fuel p.2))
 
 /-- Parse `required` or one `dependentRequired` entry: an array of unique strings. -/
 def parseStringArray (path : String) : Json → P (List String)
@@ -352,10 +455,20 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
           | none => throw s!"{path}/$ref: invalid percent-encoding in '{refStr}'"
           | some decoded =>
             let visitKey := (curResPath, decoded)
-            if !decoded.isEmpty && !decoded.startsWith "/" then
-              unsupported s!"{path}/$ref (anchor $ref '{refStr}' not supported)"
-            else if visiting.contains visitKey then
+            if visiting.contains visitKey then
               unsupported s!"{path}/$ref (cyclic $ref '{refStr}')"
+            else if !decoded.isEmpty && !decoded.startsWith "/" then
+              -- Local `$anchor` reference `#name` within the current `$id` resource.
+              match findLocalAnchors maxSchemaDepth true decoded curRoot with
+              | [target] =>
+                let targetPath := s!"{curResPath}#{decoded}"
+                let rs ← parseSchemaRec fuel' curRoot curResPath (visitKey :: visiting)
+                  targetPath target
+                refSchema := some rs
+              | [] =>
+                unsupported s!"{path}/$ref (unresolved local anchor '{refStr}')"
+              | _ =>
+                unsupported s!"{path}/$ref (ambiguous local anchor '{refStr}')"
             else
               match resolvePointerChecked curRoot decoded with
               | .notFound => throw s!"{path}/$ref: unresolved JSON Pointer '{refStr}'"
@@ -406,6 +519,10 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
         let p := s!"{path}/{escapeToken k}"
         match k with
         | "$ref" | "$id" => pure ()
+        | "$anchor" =>
+          match v with
+          | .str _ => pure ()
+          | _ => throw s!"{p}: expected a string"
         | "$schema" =>
           match v with
           | .str u => if !draft2020.contains u then unsupported s!"{p} (draft '{u}')"
@@ -477,21 +594,24 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
         | "enum" =>
           match v with
           | .arr xs =>
-            if xs.isEmpty then throw s!"{p}: enum must be non-empty"
-            let mut prims : List Prim := []
-            let mut allPrim := true
-            let mut vals : List JVal := []
-            for x in xs do
-              vals := vals ++ [← parseJValP p x]
-              match ← parsePrim? p x with
-              | some pr => prims := prims ++ [pr]
-              | none => allPrim := false
-            if allPrim && primEnum.isNone then
-              primEnum := some prims
-            else if enumAny.isNone then
-              enumAny := some vals
+            if xs.isEmpty then
+              -- Empty `enum` is valid in Draft 2020-12 and denotes the empty language.
+              extraConstraints := extraConstraints ++ [Schema.bot]
             else
-              extraConstraints := extraConstraints ++ [Schema.mkAtom (enumAny := some vals)]
+              let mut prims : List Prim := []
+              let mut allPrim := true
+              let mut vals : List JVal := []
+              for x in xs do
+                vals := vals ++ [← parseJValP p x]
+                match ← parsePrim? p x with
+                | some pr => prims := prims ++ [pr]
+                | none => allPrim := false
+              if allPrim && primEnum.isNone then
+                primEnum := some prims
+              else if enumAny.isNone then
+                enumAny := some vals
+              else
+                extraConstraints := extraConstraints ++ [Schema.mkAtom (enumAny := some vals)]
             hasAtomConstraint := true
           | _ => throw s!"{p}: expected an array"
         | "const" =>

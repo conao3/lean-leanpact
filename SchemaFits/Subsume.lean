@@ -810,9 +810,19 @@ mutual
       | _, _ => false
 end
 
+/-- Direct finite-domain subsumption for primitive `enum`/`const` schemas
+against any target schema `b`. -/
+def primEnumSubsumes (a b : Schema) : Bool :=
+  match a with
+  | .atom b1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+    match b1.enum with
+    | some ps => ps.all (fun p => !validate a p.toJVal || validate b p.toJVal)
+    | none => false
+  | _ => false
+
 /-- Top-level recursive subsumption check. -/
 def subsumes (a b : Schema) : Bool :=
-  subsumesF (a.nodeCount + b.nodeCount + 32) a b
+  primEnumSubsumes a b || subsumesF (a.nodeCount + b.nodeCount + 32) a b
 
 /-! ## Soundness proofs -/
 
@@ -1912,9 +1922,33 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
                     exact ihSub s1 a2 hAdd.1 x (h1a k x hkx hlu s1 had1)
     ⟨hEmpty, hDisj, hSub⟩
 
+theorem primEnumSubsumes_sound {a b : Schema} (h : primEnumSubsumes a b = true) :
+    Compatible a b := by
+  intro v ha
+  cases a with
+  | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
+    unfold primEnumSubsumes at h
+    cases heq : b1.enum with
+    | none => simp [heq] at h
+    | some ps =>
+      simp only [heq, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+      have hvalA : validate (.atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1) v = true :=
+        (validate_iff _ _).2 ha
+      rw [Accepts] at ha
+      obtain ⟨p, hp, hv⟩ := ha.1.2.2.2.2 ps heq
+      subst hv
+      rcases h p hp with hna | hvb
+      · rw [hvalA] at hna; cases hna
+      · exact (validate_iff b p.toJVal).1 hvb
+  | _ => simp [primEnumSubsumes] at h
+
 /-- Soundness of `subsumes`: if `subsumes a b = true`, every value accepted by `a`
 is accepted by `b`. -/
-theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b :=
-  (subsumesF_sound_all (a.nodeCount + b.nodeCount + 32)).2.2 a b h
+theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b := by
+  unfold subsumes at h
+  simp only [Bool.or_eq_true] at h
+  rcases h with hp | hs
+  · exact primEnumSubsumes_sound hp
+  · exact (subsumesF_sound_all (a.nodeCount + b.nodeCount + 32)).2.2 a b hs
 
 end SchemaFits
