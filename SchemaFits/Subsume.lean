@@ -1,5 +1,6 @@
 import SchemaFits.StructuralEq
 import SchemaFits.RegexInclusion
+import SchemaFits.IntegerPartition
 
 /-!
 # Recursive schema subsumption
@@ -747,6 +748,7 @@ mutual
     | 0, _, _ => false
     | fuel + 1, a, b =>
       if a.structuralEq b then true
+      else if integerFragment a b then integerSubsumes a b
       else if schemaEmptyF fuel a then true
       else match a, b with
       | _, .allOf ys => ys.all (fun y => subsumesF fuel a y)
@@ -901,9 +903,10 @@ mutual
       | _, _ => false
 end
 
-/-- Extract a finite list of candidate `JVal`s that covers every value accepted
-by `a` up to `JVal.jsonEq`, if `a` (or any conjunct of an `allOf`) carries a
-primitive `enum` or general `enumAny`. -/
+/-- Extract a finite cover up to JSON equality. One finite conjunct suffices
+for an intersection. Unions, exclusive unions and conditionals need finite
+covers for every possible result branch. Overlapping branches are retained:
+the validator filters candidates against the original schema. -/
 def finiteCandidates? : Schema → Option (List JVal)
   | .atom b1 _ e1 _ _ _ _ _ _ _ _ _ _ _ _ =>
     match b1.enum with
@@ -917,9 +920,21 @@ def finiteCandidates? : Schema → Option (List JVal)
         | some vs => some vs
         | none => go rest
     go xs
+  | .anyOf xs | .oneOf xs => collect xs
+  | .cond _ (some t) (some e) => do
+    let ts ← finiteCandidates? t
+    let es ← finiteCandidates? e
+    return ts ++ es
   | .unevalProps inner _ => finiteCandidates? inner
   | .unevalItems inner _ => finiteCandidates? inner
   | _ => none
+where
+  collect : List Schema → Option (List JVal)
+    | [] => some []
+    | x :: xs => do
+      let vs ← finiteCandidates? x
+      let rest ← collect xs
+      return vs ++ rest
 
 /-- Drop outer `unevalProps` / `unevalItems` wrappers (strictly weakening a schema). -/
 def stripUneval : Schema → Schema
@@ -937,6 +952,7 @@ def finiteEnumSubsumes (a b : Schema) : Bool :=
 /-- Top-level recursive subsumption check. -/
 def subsumes (a b : Schema) : Bool :=
   a.structuralEq b || finiteEnumSubsumes a b ||
+  if integerFragment a b then integerSubsumes a b else
   subsumesF (a.nodeCount + b.nodeCount + 32) (stripUneval a) b
 
 /-! ## Soundness proofs -/
@@ -1316,6 +1332,8 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
       unfold subsumesF at h
       split at h
       · exact structuralEq_sound ‹a.structuralEq b = true› v ha
+      split at h
+      · exact integerSubsumes_sound h v ha
       split at h
       · rename_i hemp; exact False.elim (ihEmpty a hemp v ha)
       · cases b with
@@ -2624,6 +2642,26 @@ theorem Accepts_jsonEq {s : Schema} {v1 v2 : JVal} (heq : JVal.jsonEq v1 v2) :
   ⟨(accepts_jsonEq_aux (sizeOf s) s (Nat.le_refl _)).1 heq,
    (accepts_jsonEq_aux (sizeOf s) s (Nat.le_refl _)).1 (jsonEq_symm heq)⟩
 
+private theorem finiteCollect_mem {x : Schema} {xs : List Schema} {vs : List JVal}
+    (h : finiteCandidates?.collect xs = some vs) (hx : x ∈ xs) :
+    ∃ us, finiteCandidates? x = some us ∧ ∀ u ∈ us, u ∈ vs := by
+  induction xs generalizing vs with
+  | nil => cases hx
+  | cons y ys ih =>
+    rw [finiteCandidates?.collect] at h
+    cases hd : finiteCandidates? y with
+    | none => simp [hd] at h
+    | some ys' =>
+      cases ht : finiteCandidates?.collect ys with
+      | none => simp [hd, ht] at h
+      | some tail =>
+        simp [hd, ht] at h
+        subst vs
+        rcases List.mem_cons.mp hx with rfl | hx
+        · exact ⟨ys', hd, fun _ hm => List.mem_append_left _ hm⟩
+        · obtain ⟨us, hu, hmem⟩ := ih ht hx
+          exact ⟨us, hu, fun u hm => List.mem_append_right _ (hmem u hm)⟩
+
 private theorem mem_finiteCandidates?_of_accepts_aux (n : Nat) :
     ∀ {a : Schema} {vs : List JVal} {v : JVal},
       sizeOf a ≤ n → finiteCandidates? a = some vs → Accepts a v →
@@ -2632,6 +2670,12 @@ private theorem mem_finiteCandidates?_of_accepts_aux (n : Nat) :
   | zero => intro a _ _ h; cases a <;> simp at h
   | succ n ih =>
     intro a vs v ha hf hacc
+    have branch {x : Schema} {xs : List Schema} (hn : sizeOf x ≤ n)
+        (h : finiteCandidates?.collect xs = some vs) (hx : x ∈ xs) (hax : Accepts x v) :
+        ∃ e ∈ vs, JVal.jsonEq v e := by
+      obtain ⟨us, hu, hsub⟩ := finiteCollect_mem h hx
+      obtain ⟨e, he, hve⟩ := ih hn hu hax
+      exact ⟨e, hsub e he, hve⟩
     cases a with
     | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
       unfold finiteCandidates? at hf
@@ -2666,6 +2710,33 @@ private theorem mem_finiteCandidates?_of_accepts_aux (n : Nat) :
             rw [hfx] at hfg
             exact ihL (fun y hy => hl y (List.mem_cons_of_mem _ hy)) hfg
       exact hgo xs (fun _ h => h) hf
+    | anyOf xs =>
+      rw [finiteCandidates?] at hf
+      rw [Accepts] at hacc
+      obtain ⟨⟨x, hx⟩, hxv⟩ := hacc
+      exact branch (by have := sizeOf_lt_of_mem hx; simp at ha; omega) hf hx hxv
+    | oneOf xs =>
+      rw [finiteCandidates?] at hf
+      rw [Accepts] at hacc
+      obtain ⟨⟨x, hx⟩, _, hxv⟩ := mem_of_countSat_pos hacc
+      exact branch (by have := sizeOf_lt_of_mem hx; simp at ha; omega) hf hx hxv
+    | cond i t e =>
+      rw [Accepts] at hacc
+      cases t with
+      | none => simp [finiteCandidates?] at hf
+      | some t =>
+        cases e with
+        | none => simp [finiteCandidates?] at hf
+        | some e =>
+          rw [finiteCandidates?] at hf
+          cases ht : finiteCandidates? t <;> cases he : finiteCandidates? e <;>
+            simp [ht, he] at hf
+          subst vs
+          by_cases hi : Accepts i v
+          · obtain ⟨x, hx, heq⟩ := ih (by simp at ha; omega) ht (hacc.1 hi _ rfl)
+            exact ⟨x, List.mem_append_left _ hx, heq⟩
+          · obtain ⟨x, hx, heq⟩ := ih (by simp at ha; omega) he (hacc.2 hi _ rfl)
+            exact ⟨x, List.mem_append_right _ hx, heq⟩
     | unevalProps inner _ =>
       unfold finiteCandidates? at hf
       rw [Accepts] at hacc
@@ -2694,6 +2765,12 @@ private theorem accepts_stripUneval : ∀ {a : Schema} {v : JVal}, Accepts a v �
   | .pattern _, _, h => h
   | .patProps _ _ _, _, h => h
 
+/-- Finite enumeration covers the entire source language, up to JSON equality. -/
+theorem finiteCandidates_cover {a : Schema} {v : JVal} {vs : List JVal}
+    (hf : finiteCandidates? a = some vs) (ha : Accepts a v) :
+    ∃ e ∈ vs, JVal.jsonEq v e :=
+  mem_finiteCandidates?_of_accepts_aux (sizeOf a) (Nat.le_refl _) hf ha
+
 theorem finiteEnumSubsumes_sound {a b : Schema} (h : finiteEnumSubsumes a b = true) :
     Compatible a b := by
   intro v ha
@@ -2703,7 +2780,7 @@ theorem finiteEnumSubsumes_sound {a b : Schema} (h : finiteEnumSubsumes a b = tr
   | some vs =>
     rw [hf] at h
     simp only [List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
-    obtain ⟨e, he, hve⟩ := mem_finiteCandidates?_of_accepts_aux (sizeOf a) (Nat.le_refl _) hf ha
+    obtain ⟨e, he, hve⟩ := finiteCandidates_cover hf ha
     have hae : Accepts a e := (Accepts_jsonEq hve).1 ha
     have hvalA : validate a e = true := (validate_iff a e).2 hae
     rcases h e he with hna | hvb
@@ -2718,8 +2795,16 @@ theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b
   rcases h with (heq | hp) | hs
   · exact structuralEq_sound heq
   · exact finiteEnumSubsumes_sound hp
-  · intro v ha
+  · split at hs
+    · exact integerSubsumes_sound hs
+    intro v ha
     exact (subsumesF_sound_all (a.nodeCount + b.nodeCount + 32)).2.2 (stripUneval a) b hs v
       (accepts_stripUneval ha)
+
+/-- On the integer fragment the public inclusion checker is complete. -/
+theorem subsumes_integer_iff {a b : Schema} (h : integerFragment a b = true) :
+    subsumes a b = true ↔ Compatible a b := by
+  refine ⟨subsumes_sound, fun hab => ?_⟩
+  simp [subsumes, h, (integerSubsumes_iff h).mpr hab]
 
 end SchemaFits

@@ -1,4 +1,5 @@
 import SchemaFits.OpenApi
+import SchemaFits.Diff
 
 open SchemaFits.Cli
 
@@ -7,11 +8,14 @@ def version : String := "0.1.0"
 def usage : String :=
   "usage:\n" ++
   "  schemafits check [--json] [--registry FILE] OLD.json NEW.json\n" ++
+  "  schemafits diff [--json] [--registry FILE] OLD.json NEW.json\n" ++
   "  schemafits openapi [--json] OLD NEW\n" ++
   "  schemafits validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json\n" ++
   "\n" ++
   "Checks that every JSON instance accepted by OLD is accepted by NEW, or\n" ++
   "directly validates INSTANCE against SCHEMA using the verified validator.\n" ++
+  "\n" ++
+  "diff checks both directions. It exits 0 for equivalence and 1 for any proved change.\n" ++
   "\n" ++
   "exit status:\n" ++
   "  0  compatible / valid     (proved for the supported JSON Schema 2020-12 subset)\n" ++
@@ -68,7 +72,7 @@ def loadRegistryFile (path? : Option String) :
     | .error e => pure (.error e)
     | .ok text => pure (parseRegistry text)
 
-def runCheckFiles (asJson : Bool) (regPath? : Option String) (oldPath newPath : String) : IO UInt32 := do
+def runCheckFiles (asJson both : Bool) (regPath? : Option String) (oldPath newPath : String) : IO UInt32 := do
   match ← loadRegistryFile regPath? with
   | .error e => emit asJson { status := .error, message := e }
   | .ok (reg, regUnsup) =>
@@ -84,7 +88,14 @@ def runCheckFiles (asJson : Bool) (regPath? : Option String) (oldPath newPath : 
       | .ok oldText =>
         match ← readText "new" newPath with
         | .error e => emit asJson { status := .error, message := e }
-        | .ok newText => emit asJson (runCheckWith reg oldText newText)
+        | .ok newText =>
+          if both then
+            let r := runDiffWith reg oldText newText
+            if asJson then IO.println r.toJson.compress
+            else if r.status == .error then IO.eprintln r.toText
+            else IO.println r.toText
+            pure r.status.exitCode
+          else emit asJson (runCheckWith reg oldText newText)
 
 def runValidateFiles (asJson : Bool) (regPath? : Option String) (schemaPath instancePath : String) :
     IO UInt32 := do
@@ -109,13 +120,13 @@ def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] | ["-h"] | ["help"] => IO.print usage; pure 0
   | ["--version"] => IO.println s!"schemafits {version}"; pure 0
-  | "check" :: rest =>
+  | ("check" :: rest) | ("diff" :: rest) =>
     let asJsonFallback := rest.contains "--json"
     match parseFlags rest with
     | .error e => emit asJsonFallback { status := .error, message := e }
     | .ok parsed =>
       match parsed.positional with
-      | [oldPath, newPath] => runCheckFiles parsed.asJson parsed.registryPath oldPath newPath
+      | [oldPath, newPath] => runCheckFiles parsed.asJson (args.head? == some "diff") parsed.registryPath oldPath newPath
       | _ => emit parsed.asJson { status := .error, message := s!"expected two schema files\n{usage}" }
   | "openapi" :: rest =>
     let asJson := rest.contains "--json"

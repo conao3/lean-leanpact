@@ -1,4 +1,4 @@
-import SchemaFits.Check
+import SchemaFits.Compare
 
 /-!
 # Kernel-checked examples
@@ -105,6 +105,29 @@ def flatAge (n : Int) : FlatSchema :=
 
 theorem flat_shim_compatible :
     check (flatAge 18) (flatAge 17) = .compatible := by
+  with_unfolding_all rfl
+
+theorem age_widening :
+    compareSchemas (intAtLeast 18) (intAtLeast 17) = .widened := by
+  with_unfolding_all rfl
+
+def labels := Schema.mkAtom { enum := some [.str "alphabet", .str "a", .str "z"] }
+
+theorem minimum_label :
+    check labels (.anyOf []) = .incompatible (.str "a") := by
+  with_unfolding_all rfl
+
+theorem tied_minimum_label :
+    minimalWitnessB labels (.anyOf []) (.str "z") = true := by
+  with_unfolding_all rfl
+
+set_option maxRecDepth 4096 in
+set_option maxHeartbeats 500000 in
+/-- At -5 both branches match, so exclusive choice rejects exactly that value. -/
+theorem integer_overlap :
+    check (Schema.mkAtom { types := { Kinds.none with int := true } })
+      (.oneOf [Schema.mkAtom { upper := some ⟨-5, false⟩ }, intAtLeast (-5)]) =
+      .incompatible (.num (-5)) := by
   with_unfolding_all rfl
 
 end SchemaFits.Examples

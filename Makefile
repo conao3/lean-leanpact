@@ -16,6 +16,10 @@ cli-test: build
 	python3 -I scripts/check_cli.py $(BIN)
 	python3 -I scripts/check_core.py $(BIN)
 	python3 -I scripts/check_changes.py $(BIN)
+	python3 -I scripts/check_diff.py $(BIN)
+	python3 -I scripts/check_integer.py $(BIN)
+	python3 -I scripts/check_minimal.py $(BIN)
+	lake env lean -DwarningAsError=true --run scripts/TestUnicode.lean
 	python3 -I scripts/check_witness.py $(BIN)
 	python3 -I scripts/check_diagnostic.py $(BIN)
 	python3 -I scripts/check_openapi.py $(BIN)

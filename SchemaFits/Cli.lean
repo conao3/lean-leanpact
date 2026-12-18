@@ -41,6 +41,7 @@ structure Outcome where
   unsupportedNew : Array String := #[]
   message : String
   diagnostic : Option Explain.Detail := none
+  minimumCost : Option Nat := none
   reasonCode : Option String := none
 
 /-- The maximum JSON nesting depth accepted. -/
@@ -236,7 +237,10 @@ def runCheckWith (registry : List (String × Json)) (oldText newText : String) :
             match Json.parse j.compress >>= JsonFront.toJVal maxDepth with
             | .ok w' =>
               if IsWitness old new w' then
-                witnessed oldText newText j
+                let out := witnessed oldText newText j
+                if minimalWitnessB old new w' then
+                  { out with minimumCost := some w'.witnessCost }
+                else out
               else
                 { status := .unknown,
                   reasonCode := some "witness-serialization", message := "a counterexample failed round-trip serialization verification" }
@@ -258,6 +262,8 @@ def Outcome.toJson (o : Outcome) : Json :=
   Json.mkObj <|
     [("result", Json.str o.status.name), ("message", Json.str o.message)] ++
     (o.diagnostic.toList.map (fun d => ("diagnostic", d.toJson))) ++
+    (o.minimumCost.toList.map fun n => ("minimality", Json.mkObj [
+      ("proven", Json.bool true), ("metric", Json.str "witnessCost"), ("cost", Lean.toJson n)])) ++
     (if o.status == .unknown then
       [("reasonCode", Json.str (o.reasonCode.getD
         (if o.unsupportedOld.isEmpty && o.unsupportedNew.isEmpty then "inconclusive"
@@ -287,6 +293,8 @@ def Outcome.toText (o : Outcome) : String :=
         | _, _ => ""
       let values := if d.precise then s!"; expected: {d.expected.compress}; actual: {d.actual.compress}" else ""
       s!"\nreason: {d.reason}{loc}{values}"
-  head ++ cex ++ diag ++ String.join uns
+  let minimum := (o.minimumCost.map fun n =>
+    s!"\nminimum: proved globally minimal under witnessCost (cost {n})").getD ""
+  head ++ cex ++ diag ++ minimum ++ String.join uns
 
 end SchemaFits.Cli

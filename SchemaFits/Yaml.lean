@@ -36,13 +36,18 @@ private def uncomment (s : String) : String := Id.run do
   return acc
 
 private def singleQuoted (s : String) : Option String := do
-  if s.length < 2 || !s.endsWith "'" then none else
-  let rec loop : List Char → Option (List Char)
-    | [] => some []
-    | '\'' :: '\'' :: tl => (('\'' :: ·) <$> loop tl)
-    | '\'' :: _ => none
-    | c :: tl => ((c :: ·) <$> loop tl)
-  return String.ofList (← loop ((s.drop 1).dropEnd 1 |>.toString.toList))
+  guard (s.length >= 2 && s.endsWith "'")
+  let mut out := ""
+  let mut apostrophe := false
+  for c in ((s.drop 1).dropEnd 1).toString.toList do
+    if apostrophe then
+      guard (c == '\'')
+      out := out.push c
+      apostrophe := false
+    else if c == '\'' then apostrophe := true
+    else out := out.push c
+  guard (!apostrophe)
+  return out
 
 private def bare (s : String) : Bool :=
   !s.isEmpty && s.toList.all (fun c => c.isAlphanum || " _-./{}+$".toList.contains c) &&
@@ -82,27 +87,19 @@ def checkJsonKeys (s : String) : Except String Unit := do
       last := none
   return ()
 
-private def scalar (s : String) (n : Nat) : Except String Json := do
+private def atom (s : String) (n : Nat) : Except String Json := do
   if s.startsWith "'" then
     let some v := singleQuoted s | err n "unsupported single-quoted scalar"
     return .str v
-  if s.startsWith "\"" || s.startsWith "[" || s.startsWith "{" then
-    if let .error msg := checkJsonKeys s then err n msg
-    if s.contains "\\\\/" then err n "JSON-only escaped slash in YAML flow value"
+  if s.startsWith "\"" then
     match Json.parse s with
-    | .ok j => return j
-    | .error _ =>
-      -- Common single-level YAML flow sequences of plain string field names.
-      if s.startsWith "[" && s.endsWith "]" then
-        let fields := ((s.drop 1).dropEnd 1).toString.splitOn "," |>.map trim
-        if fields.all (fun k => (k.toList.head?.any Char.isAlpha) &&
-              k.toList.all (fun c => c.isAlphanum || c == '_' || c == '-') &&
-              !(["true","false","null","yes","no","on","off","y","n"].contains k.toLower)) then
-          return .arr (fields.toArray.map Json.str)
-      err n "flow collections must use JSON syntax, or a list of plain string names"
+    | .ok (.str v) => return .str v
+    | _ => err n "unsupported double-quoted scalar"
+  else if ["1XX","2XX","3XX","4XX","5XX"].contains s then return .str s
   else if s == "true" || s == "false" || s == "null" || s.toList.head?.any (fun c => c.isDigit || c == '-') then
-    if s.startsWith "3.1." || s.startsWith "3.0." then
-      if (s.splitOn ".").length == 3 && (s.splitOn ".").all (fun x => !x.isEmpty && x.toList.all Char.isDigit) then return .str s
+    -- A three-component version cannot be a YAML numeric scalar.
+    let parts := s.splitOn "."
+    if parts.length == 3 && parts.all (fun x => !x.isEmpty && x.toList.all Char.isDigit) then return .str s
     match Json.parse s with
     | .ok j => return j
     | .error _ => err n "quote ambiguous numbers, dates, versions, or other scalars"
@@ -117,7 +114,7 @@ private def kv (s : String) (n : Nat) : Except String (String × String) := do
   let k := trim (parts.headD "")
   let tail := String.intercalate ":" (parts.drop 1)
   if !tail.isEmpty && !tail.startsWith " " then err n "expected a space after the mapping colon"
-  let key ← scalar k n
+  let key ← atom k n
   let .str key := key | err n "mapping keys must be strings (quote numeric status codes)"
   return (key, trim tail)
 
@@ -125,6 +122,67 @@ private def addPair (n : Nat) (pairs : List (String × Json)) (k : String) (v : 
     Except String (List (String × Json)) :=
   if pairs.any (fun p => p.1 == k) then err n s!"duplicate key '{k}'"
   else .ok ((k, v) :: pairs)
+
+/-- Split one flow level. Quoted commas, quotes escaped with a backslash
+inside double quotes, doubled apostrophes and nested collections stay intact.
+Check the closing delimiters even if the outer collection looks complete. -/
+private def splitFlow (s : String) (sep : Char) (n depth : Nat) : Except String (Array String) := do
+  let mut result := #[]
+  let mut buf := ""
+  let mut stack : List Char := []
+  let mut quote : Option Char := none
+  let mut escaped := false
+  for c in s.toList do
+    if quote.isSome then
+      if escaped then escaped := false
+      else if quote == some '"' && c == '\\' then escaped := true
+      else if quote == some c then quote := none
+    else if c == '"' || c == '\'' then quote := some c
+    else if c == '{' || c == '[' then
+      stack := (if c == '{' then '}' else ']') :: stack
+      if stack.length + depth > 96 then err n "flow nesting limit exceeded"
+    else if c == '}' || c == ']' then
+      let closer :: tl := stack | err n "unexpected closing delimiter"
+      if c != closer then err n "mismatched flow delimiters"
+      stack := tl
+    else if c == sep && stack.isEmpty then
+      result := result.push buf
+      buf := ""
+      continue
+    buf := buf.push c
+  if quote.isSome || !stack.isEmpty then err n "unterminated flow collection or quote"
+  return result.push buf
+
+/-- Single-line flow maps and lists. Quoted scalars are decoded independently,
+so a quoted key and its bare equivalent cannot silently override each other. -/
+private partial def scalar (s : String) (n : Nat) (depth : Nat := 0) : Except String Json := do
+  if depth > 96 then err n "flow nesting limit exceeded"
+  let mapping := s.startsWith "{"
+  if !mapping && !s.startsWith "[" then
+    if depth > 0 && !s.startsWith "'" && !s.startsWith "\"" && (s.contains '{' || s.contains '}') then
+      err n "quote braces in flow scalars"
+    return ← atom s n
+  if !(if mapping then s.endsWith "}" else s.endsWith "]") then err n "missing flow closing delimiter"
+  let body := trim ((s.drop 1).dropEnd 1).toString
+  if body.isEmpty then return if mapping then Json.mkObj [] else .arr #[]
+  let mut items := #[]
+  let mut pairs := []
+  for raw in ← splitFlow body ',' n (depth + 1) do
+    let item := trim raw
+    if item.isEmpty then err n "empty flow entry"
+    if mapping then
+      let #[key, value] ← splitFlow item ':' n (depth + 1) | err n "expected one key and value per flow entry"
+      let k := trim key
+      if !value.startsWith " " && !k.startsWith "\"" && !k.startsWith "'" then
+        err n "plain flow keys require a space after the colon"
+      if !k.startsWith "'" && !k.startsWith "\"" && (k.contains '{' || k.contains '}') then
+        err n "quote braces in flow keys"
+      let .str name ← atom k n | err n "flow keys must be strings"
+      let v ← scalar (trim value) n (depth + 1)
+      pairs ← addPair n pairs name v
+    else
+      items := items.push (← scalar item n (depth + 1))
+  return if mapping then Json.mkObj pairs else Json.arr items
 
 private def dash (s : String) := s == "-" || s.startsWith "- "
 

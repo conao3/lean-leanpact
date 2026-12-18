@@ -1,26 +1,62 @@
 # OpenAPI compatibility
 
-`schemafits openapi [--json] OLD NEW` compares the declared JSON boundary of two OpenAPI 3.1.x documents offline. Start with:
+`schemafits openapi [--json] OLD NEW` compares the declared JSON inputs and outputs of OpenAPI **3.0.x** and **3.1.x** operations offline. Each document can use its own version and format.
 
-    schemafits openapi examples/openapi/pets-old.yaml examples/openapi/pets-new.json
+## Try two changes
 
-The new query parameter minimum excludes the old value zero. Text lists the operation and boundary that changed; JSON includes the engine-verified counterexample when a schema difference is witnessed.
+```console
+$ schemafits openapi examples/openapi/nullable-30.yaml examples/openapi/nullable-31.yaml
+incompatible: OpenAPI JSON contract comparison (1 old operations, 1 new)
+POST /pets requestBody/content/application/json [request]: incompatible: old request allowed, new request rejected
+counterexample: null
+```
 
-## Directions and guarantees
+The old endpoint accepts a string or JSON `null`. The new endpoint requires a string. The body is required on both sides, so sending `null` differs from omitting the body.
 
-For an operation present in both documents, checking a request parameter or body requires **old ⊆ new**. A response contract requires **new ⊆ old**: clients built against the old response contract must accept everything the new server declares. The executable uses `SchemaFits.apiDirectedCheck`; the Lean kernel checks `apiRequestCompatible` and `apiResponseCompatible` for its parsed schema inputs. This is not a formal verification of the OpenAPI projection, input parser, HTTP serialization, route matching or server behavior. Schema witnesses are revalidated after JSON serialization. A finding about a field, body or parameter is a difference at that contract boundary, not a generated full HTTP exchange.
+```sh
+schemafits openapi --json examples/openapi/pets-old.yaml examples/openapi/pets-new.json
+```
 
-Paths and methods identify operations. A removed operation breaks the documented surface; new operations are allowed. Path-level parameters are inherited unless overridden by an operation parameter with the same location and name. Header parameter names are compared case-insensitively. Adding a required parameter or making a parameter/body required is reported; changing undocumented optional parameter handling or serialization is unknown. Request media types cannot be removed. A newly documented response code or response medium not accepted by the old explicit contract breaks that boundary; removing a possible response is safe. Content entries without a schema accept any JSON value. Metadata such as descriptions does not participate in compatibility.
+Here the new minimum for the `limit` query parameter rejects the old value `0`.
 
-## Input boundaries
+## How to interpret findings
 
-- No downloads, OpenAPI servers, external resolvers or subprocesses are used. Local `#/components/schemas/Name` references are resolved independently in each document. Validation siblings of a schema reference apply in addition to its referenced schema. Simple local parameter, request-body and response references are supported. Recursive/external refs, unsupported annotation scope, and expansion limits yield unknown. This is a compatibility checker, not a full OpenAPI meta-schema validator.
-- OpenAPI 3.0 is explicitly unknown, not interpreted as Draft 2020-12. Unsupported settings such as security policies, callbacks, links, response headers, media ranges, wildcard/default response selectors, binary content, readOnly/writeOnly semantics, and nondefault parameter serialization are conservatively reported rather than discarded. Only exact lowercase application/json and application/*+json names (not wildcard strings) are handled.
-- For YAML, use block maps, indent-based sequences (including `- name: value`), single/double quoted scalars, plain names, JSON-like booleans/numbers and JSON flow collections. Plain string name lists such as `required: [id, name]` are supported. Quote status codes, numeric version strings and ambiguous scalars. Anchors, aliases, merges, tags, multiline scalars and general YAML flow syntax are not approximated. Convert unsupported YAML to JSON in the caller's trusted tooling first. Inputs are limited to 2 MiB per document and bounded schema expansion.
-- General schema logic and counterexample search retain `schemafits check` limitations: failing to prove inclusion is not evidence of incompatibility.
+| Boundary | Inclusion | Example of a breaking change |
+| --- | --- | --- |
+| Request parameter or body | Old ⊆ new | A client sends a value the new server refuses. |
+| Response body | New ⊆ old | The new server returns a value an existing client cannot read. |
 
-## Output
+Paths and HTTP methods identify operations. Removing an operation breaks the documented surface. Adding one is allowed. Path-level parameters are inherited unless overridden at operation level by location and name. Header parameter names are compared case-insensitively. Adding a required parameter or making a parameter or body required breaks compatibility. A newly documented optional parameter, an omitted parameter or a change in serialization can yield `unknown`.
 
-Exit codes: 0 compatible, 1 incompatible, 2 unknown (including unsupported), 3 invalid input/arguments. JSON fields: `result`, `message`, `operationCounts: {old,new}`, and `findings`. Each finding has `operation`, `location`, `direction` (request/response), `result`, `message`, and optional `counterexample`. Input errors before projection have no completed operation count. Existing `check` and `validate` CLI flags and behavior are unchanged.
+Old request media types must remain available. New response media types must fit the old contract. An entry without a schema accepts any JSON value. Content types must be explicit lowercase `application/json` or `application/` subtypes ending in `+json`.
+
+### Response selection
+
+For each HTTP code from 100 through 599 the checker selects the exact code, then its class (`1XX` through `5XX`), then `default`, in that order. A code the new server no longer declares cannot introduce a new output. A new status without a matching old declaration breaks compatibility.
+
+For example, suppose the old server declares `200` with minimum 2 and `2XX` with minimum 0. The new server declares only `2XX` with minimum 1. The new contract allows the response `1` for HTTP 200, which breaks the old explicit `200` rule. The other success statuses remain compatible.
+
+Each effective pair of old and new selectors is compared once. A response finding carries a representative numeric `statusCode`, a `newSelector` and an `oldSelector` (null when absent). Its `location` names the new declaration. See the Responses Object in [OpenAPI 3.0.4](https://spec.openapis.org/oas/v3.0.4.html#responses-object) and [OpenAPI 3.1.1](https://spec.openapis.org/oas/v3.1.1.html#responses-object).
+
+### Document versions
+
+- In [OpenAPI 3.0](https://spec.openapis.org/oas/v3.0.4.html#schema-object), `nullable: true` adds null to a type declared on the same Schema Object. Constraints such as `enum` and `allOf` can still exclude null. Boolean `exclusiveMinimum` and `exclusiveMaximum` modify their matching numeric bounds. A local [Reference Object](https://spec.openapis.org/oas/v3.0.4.html#reference-object) replaces its siblings. Arrays require `items`. The supported subset covers ordinary scalar bounds, object and array constraints, and `allOf`, `oneOf`, `anyOf` and `not`.
+- In [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.1.html#schema-object), use a type union such as `type: [string, "null"]` and numeric exclusive bounds. Validation siblings of a schema reference apply alongside the referenced schema. The checker conservatively reports `unknown` for a sibling `unevaluatedProperties` or `unevaluatedItems` whose evaluation depends on annotations from the reference.
+
+## Proofs and limits
+
+The executable uses `SchemaFits.apiDirectedCheck`. In [OpenApi.lean](../SchemaFits/OpenApi.lean), `apiRequestCompatible` and `apiResponseCompatible` prove the inclusion direction for parsed schemas. `apiRequestWitness` and `apiResponseWitness` prove which schema accepts and which rejects a breaking value. `apiResponseCases_iff` proves that the deduplicated selector pairs cover exactly the cases produced by status dispatch. Schema witnesses are serialized, parsed back and validated again.
+
+The parser, dialect conversion, contract extraction and reporting are outside these proofs. The checker models JSON values, so `1.0` and `1` are the same integer and `format` is an annotation. Wire-level lexical and format restrictions need separate checks. A finding identifies a field, body or parameter boundary. The checker does not generate a full HTTP exchange, validate every OpenAPI meta-schema rule, or model routing, transport, HTTP body restrictions or server behavior.
+
+- Local `#/components/schemas/Name` references are resolved separately in each document. Simple local parameter, request-body and response references are also supported. Recursive or external references, unsupported annotation scope and expansion limits yield `unknown`. The checker performs no downloads.
+- Unsupported features include security policies, callbacks, links, response headers, media ranges, binary content, direction-sensitive `readOnly` and `writeOnly` semantics, and nondefault parameter styles. JSON Schema inclusion retains the limits of `schemafits check`.
+- Supported YAML includes block maps, indented sequences, quoted strings, plain names, JSON-like numbers and booleans, and single-line flow maps and lists such as `{type: object, required: [id], properties: {id: {type: integer}}}`. Quote numeric status codes and ambiguous scalars. Use a space after the colon of a plain map key. Anchors, aliases, merges, tags, multiline scalar syntax and duplicate keys are rejected. Convert other YAML to JSON with trusted tooling. Input size is bounded at 2 MiB per document.
+
+## Machine output
+
+Exit codes are 0 for compatible, 1 for incompatible, 2 for unknown and 3 for invalid input or arguments. The JSON report contains `result`, `message`, `operationCounts` with old and new counts, and `findings`. Findings include `operation`, `location`, `direction`, `result`, `message` and an optional `counterexample`. Check for presence of the field because null is a valid witness. Structural changes such as removed operations can break compatibility without a JSON witness.
+
+For a certified minimum the finding also contains `minimality` with `proven: true`, `metric: "witnessCost"` and the numeric `cost`. This certificate applies to the selected contract boundary after re-parsing the witness. For example, the finite source domain is the old schema for a request and the new schema for a response. Other valid counterexamples can omit `minimality` entirely.
 
 Run `python3 -I scripts/check_openapi.py .lake/build/bin/schemafits` after building.

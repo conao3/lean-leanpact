@@ -1,0 +1,16 @@
+openapi: 3.0.3
+info: {title: Pet names, version: '1.0'}
+paths:
+  /pets:
+    post:
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {$ref: '#/components/schemas/PetName'}
+      responses:
+        2XX: {description: Accepted}
+        default: {description: Error}
+components:
+  schemas:
+    PetName: {type: string, nullable: true}

@@ -1,14 +1,10 @@
-import SchemaFits.Validate
+import SchemaFits.StringCoverage
 
 /-!
 # Subsumption and completeness for the flat core
 
-`subsumes old new` decides `Compatible old new` for the flat schema model:
-
-* `subsumes_sound` proves that `subsumes a b = true` implies `Compatible a b`.
-* `scalarSub_complete` and `subsumes_complete` prove completeness for the
-  decidable fragment (all schemas where `new`'s `enum` does not attempt to
-  enumerate all non-empty Unicode strings of a fixed length).
+`scalarSub_iff` characterizes the exact inclusion relation on `Scalar`
+values. String enumeration coverage is decided over Unicode scalar values.
 -/
 
 namespace SchemaFits
@@ -534,7 +530,7 @@ def strKindSub (a b : Scalar) : Bool :=
   if a.maxLength == some 0 then
     scalarB b (.str "")
   else
-    b.enum.isNone && b.types.str &&
+    stringEnumSub a b && b.types.str &&
     lenLoSub a.minLength b.minLength &&
     lenHiSub a.maxLength b.maxLength
 
@@ -545,7 +541,7 @@ def arrKindSub (a b : Scalar) : Bool :=
    lenLoSub a.minItems b.minItems &&
    lenHiSub a.maxItems b.maxItems)
 
-/-- Exact (sound, and complete on the decidable fragment) condition for
+/-- Necessary and sufficient condition for
 `∀ v, ScalarAccepts a v → ScalarAccepts b v`. -/
 def scalarSub (a b : Scalar) : Bool :=
   match a.enum with
@@ -755,9 +751,10 @@ theorem strKindSub_sound {a b : Scalar} {t : String} (h : strKindSub a b = true)
       have hte : t = "" := String.length_eq_zero_iff.mp h0
       subst hte
       exact (scalarB_iff b (.str "")).mp h
-    · simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at h
+    · simp only [Bool.and_eq_true] at h
       obtain ⟨⟨⟨hbe, hbt⟩, hlo⟩, hhi⟩ := h
-      refine ⟨by simpa [JVal.kind, Kinds.allows] using hbt, by simp, ?_, by simp, by simp [hbe]⟩
+      have hmem := (stringEnumSub_iff ⟨_, hlen⟩).mp hbe t hlen
+      refine ⟨by simpa [JVal.kind, Kinds.allows] using hbt, by simp, ?_, by simp, hmem⟩
       rintro t' ht'
       cases ht'
       exact lenSub_sound hlo hhi hlen
@@ -994,12 +991,9 @@ theorem exists_frac_not_in_prims {lo hi : Option Bound}
   cases p <;> simp [Prim.toJVal] at heq ⊢
   exact heq
 
-/-- Completeness of `scalarSub` on the decidable fragment (when `b.enum` is `none`, or when
-`a` does not accept non-empty strings). -/
+/-- Completeness over all flat scalar pairs, including finite string targets. -/
 theorem scalarSub_complete {a b : Scalar}
-    (h : ∀ v, ScalarAccepts a v → ScalarAccepts b v)
-    (hstrEnum : a.enum = none → a.types.str = true → lenEmpty a.minLength a.maxLength = false →
-      a.maxLength ≠ some 0 → b.enum = none) :
+    (h : ∀ v, ScalarAccepts a v → ScalarAccepts b v) :
     scalarSub a b = true := by
   unfold scalarSub
   cases hae : a.enum with
@@ -1419,13 +1413,15 @@ theorem scalarSub_complete {a b : Scalar}
             rw [scalarB_iff]
             exact h (.str "") ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
               by intro _ h'; cases h'; simpa using hn0, by simp, by simp [hae]⟩
-          · rename_i hmax_ne
-            simp only [beq_iff_eq] at hmax_ne
-            have hbe : b.enum = none := hstrEnum hae hs hemp hmax_ne
+          · have hbe : stringEnumSub a b = true := by
+              apply (stringEnumSub_iff ⟨n0, hn0⟩).mpr
+              intro s hl
+              exact (h (.str s) ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
+                by intro _ eq; cases eq; exact hl, by simp, by simp [hae]⟩).2.2.2.2
             have hn0b := h (.str (String.ofList (List.replicate n0 'a')))
               ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
                by intro _ h'; cases h'; simpa using hn0, by simp, by simp [hae]⟩
-            simp only [Bool.and_eq_true, Option.isNone_iff_eq_none]
+            simp only [Bool.and_eq_true]
             refine ⟨⟨⟨hbe, by simpa [JVal.kind, Kinds.allows] using hn0b.1⟩, ?_⟩, ?_⟩
             · cases hbl : b.minLength with
               | none => simp [lenLoSub]
@@ -1568,5 +1564,10 @@ theorem scalarSub_complete {a b : Scalar}
         | some es =>
           obtain ⟨p, _, hp⟩ := hob.2.2.2.2 es hbe
           cases p <;> simp [Prim.toJVal] at hp
+
+/-- The executable flat scalar decision procedure exactly matches its specification. -/
+theorem scalarSub_iff (a b : Scalar) :
+    scalarSub a b = true ↔ ∀ v, ScalarAccepts a v → ScalarAccepts b v :=
+  ⟨fun h _ => scalarSub_sound h, scalarSub_complete⟩
 
 end SchemaFits

@@ -8,7 +8,13 @@
   statement; do not define it in terms of `validate` or `check`.
 - `SchemaFits/Validate.lean` is the executable validator and `validate_iff`.
 - `SchemaFits/ScalarSubsume.lean` is the flat scalar decision procedure,
-  `scalarSub_sound`, and `scalarSub_complete`.
+  `scalarSub_sound`, and `scalarSub_complete`. `StringCoverage.lean` handles
+  finite string enumerations over Unicode scalar values.
+- `SchemaFits/IntegerPartition.lean` decides Boolean integer bounds without
+  divisibility tests. `Minimal.lean` proves global minima for this domain
+  and finite covers. Only claim minimality after checking the emitted value.
+- `SchemaFits/Compare.lean` proves both directions of a change classification.
+  `Diff.lean` runs both checks from the original texts for depth specialization.
 - `SchemaFits/Subsume.lean` is the recursive syntactic subsumption test and
   `subsumes_sound`.
 - `SchemaFits/StructuralEq.lean` proves reflexivity for arbitrary schema trees.

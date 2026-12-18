@@ -1,7 +1,7 @@
 import SchemaFits.Cli
 import SchemaFits.Yaml
 
-/-! A conservative, offline OpenAPI 3.1 contract projection. This front end
+/-! A conservative, offline OpenAPI 3.0 and 3.1 contract projection. This front end
 checks JSON values at API boundaries, not HTTP clients, routing or deployments. -/
 open Lean
 namespace SchemaFits
@@ -23,6 +23,52 @@ theorem apiRequestCompatible {old new : Schema}
 theorem apiResponseCompatible {old new : Schema}
     (h : apiDirectedCheck .response old new = .compatible) :
     Compatible new old := check_compatible_sound h
+
+/-- A breaking request is old client input rejected by the new contract. -/
+theorem apiRequestWitness {old new : Schema} {w : JVal}
+    (h : apiDirectedCheck .request old new = .incompatible w) :
+    Accepts old w ∧ ¬ Accepts new w := check_incompatible_sound h
+
+/-- A breaking response is new server output rejected by the old contract. -/
+theorem apiResponseWitness {old new : Schema} {w : JVal}
+    (h : apiDirectedCheck .response old new = .incompatible w) :
+    Accepts new w ∧ ¬ Accepts old w := check_incompatible_sound h
+
+/-- OpenAPI response dispatch for a particular HTTP status, in precedence order. -/
+def apiResponseSelector (selectors : List String) (code : Nat) : Option String :=
+  let exact := toString code
+  let family := toString (code / 100) ++ "XX"
+  if selectors.contains exact then some exact
+  else if selectors.contains family then some family
+  else if selectors.contains "default" then some "default" else none
+
+/-- Compare each effective combination of declared response contracts once.
+The first coordinate belongs to the new server. An absent second coordinate
+means that the old client contract has no response for that status. -/
+def apiResponseCases (old new : List String) : List (String × Option String) :=
+  ((List.range' 100 500).filterMap fun c =>
+    (apiResponseSelector new c).map (fun key => (key, apiResponseSelector old c))).eraseDups
+
+/-- Deduplication loses no covered status and invents no extra contract pair. -/
+theorem apiResponseCases_iff (old new : List String) (key : String) (prior : Option String) :
+    (key, prior) ∈ apiResponseCases old new ↔
+      ∃ c, 100 ≤ c ∧ c ≤ 599 ∧ apiResponseSelector new c = some key ∧
+        apiResponseSelector old c = prior := by
+  rw [apiResponseCases, List.mem_eraseDups, List.mem_filterMap]
+  have range (c : Nat) : c ∈ List.range' 100 500 ↔ 100 ≤ c ∧ c ≤ 599 := by
+    rw [List.mem_range']
+    simp only [Nat.one_mul]
+    constructor
+    · rintro ⟨i, hi, rfl⟩
+      omega
+    · intro h
+      exact ⟨c - 100, by omega, by omega⟩
+  simp only [range, Option.map_eq_some_iff, Prod.mk.injEq, and_assoc]
+  constructor
+  · rintro ⟨c, lo, hi, k, hs, rfl, hp⟩
+    exact ⟨c, lo, hi, hs, hp⟩
+  · rintro ⟨c, lo, hi, hs, hp⟩
+    exact ⟨c, lo, hi, key, hs, rfl, hp⟩
 
 namespace OpenApi
 open Cli
@@ -69,9 +115,12 @@ private def target (doc : Json) (kind ref p : String) : M Json := do
   let entries ← get c kind p
   get entries k ref
 
+private def is30 (doc : Json) : Bool :=
+  ((at? doc "openapi").bind (·.getStr?.toOption)).any (·.startsWith "3.0.")
+
 private def objectRef (doc j : Json) (kind p : String) : M Json := do
   if let some ref := at? j "$ref" then
-    only p j ["$ref","summary","description"]
+    if !(is30 doc) then only p j ["$ref","summary","description"]
     let dest ← target doc kind (← str ref p) p
     if (at? dest "$ref").isSome then unknown s!"{p}: chained {kind} reference"
     return dest
@@ -82,13 +131,47 @@ private def arraySchemaKey (k : String) := ["allOf","anyOf","oneOf","prefixItems
 private def oneSchemaKey (k : String) := ["not","if","then","else","additionalProperties","unevaluatedProperties",
   "propertyNames","items","contains","unevaluatedItems","contentSchema"].contains k
 
-/-- Expand reachable local component references. Siblings apply conjunctively.
+/-- Translate one OpenAPI 3.0 Schema Object, with each child translated
+separately by `expand`. In this dialect a Reference Object replaces its
+siblings. Nullable modifies only an explicit local type and does not bypass
+constraints such as enum, allOf or not. -/
+private def normalize30 (j : Json) (p : String) : M Json := do
+  let .obj m := j | bad s!"{p}: expected an OpenAPI 3.0 Schema Object or Reference Object"
+  if let some ref := at? j "$ref" then return Json.mkObj [("$ref", ref)]
+  only p j ["title","multipleOf","maximum","exclusiveMaximum","minimum","exclusiveMinimum",
+    "maxLength","minLength","pattern","maxItems","minItems","uniqueItems","maxProperties",
+    "minProperties","required","enum","type","allOf","oneOf","anyOf","not","items",
+    "properties","additionalProperties","description","format","default","nullable",
+    "example","externalDocs","deprecated"]
+  let nullable ← optionalBool j "nullable" p
+  let lower ← optionalBool j "exclusiveMinimum" p
+  let upper ← optionalBool j "exclusiveMaximum" p
+  if (at? j "exclusiveMinimum").isSome && (at? j "minimum").isNone then
+    bad s!"{p}: exclusiveMinimum requires minimum in OpenAPI 3.0"
+  if (at? j "exclusiveMaximum").isSome && (at? j "maximum").isNone then
+    bad s!"{p}: exclusiveMaximum requires maximum in OpenAPI 3.0"
+  let mut out := []
+  for (k,v) in m.toList do
+    if ["nullable","exclusiveMinimum","exclusiveMaximum","example","externalDocs"].contains k then continue
+    if k == "type" then
+      let t ← str v (p ++ "/type")
+      if !["string","integer","number","object","array","boolean"].contains t then
+        bad s!"{p}: invalid OpenAPI 3.0 type {t}"
+      if t == "array" && (at? j "items").isNone then bad s!"{p}: array requires items in OpenAPI 3.0"
+      out := (k, if nullable then Json.arr #[v, .str "null"] else v) :: out
+    else if k == "minimum" && lower then out := ("exclusiveMinimum", v) :: out
+    else if k == "maximum" && upper then out := ("exclusiveMaximum", v) :: out
+    else out := (k,v) :: out
+  return Json.mkObj out
+
+/-- Expand reachable local component references. In 3.1 schema siblings apply conjunctively.
 Cycles, scope-changing keywords and direction-sensitive annotations fail closed. -/
 private partial def expand (doc j : Json) (p : String) (seen : List String) (depth : Nat) :
     StateT Nat M Json := do
   let n ← MonadState.get
   if n >= 12000 || depth >= 96 then liftM (unknown s!"{p}: schema expansion limit reached")
   MonadState.set (n+1)
+  let j ← if is30 doc then liftM (normalize30 j p) else pure j
   match j with
   | .obj m =>
     let mut out := []
@@ -96,7 +179,7 @@ private partial def expand (doc j : Json) (p : String) (seen : List String) (dep
       if ["$id","$dynamicRef","$anchor","$dynamicAnchor","readOnly","writeOnly","discriminator",
           "xml","nullable","$vocabulary"].contains k then
         liftM (unknown s!"{p}/{k}: unsupported direction-dependent keyword, dialect, or reference scope")
-      if k == "$ref" then continue
+      if ["$ref","example","externalDocs"].contains k then continue
       let mut val := v
       if eachSchemaKey k then
         if let .obj fields := v then
@@ -109,7 +192,8 @@ private partial def expand (doc j : Json) (p : String) (seen : List String) (dep
           let mut xs := #[]
           for s in arr do xs := xs.push (← expand doc s (p ++ "/" ++ k) seen (depth+1))
           val := .arr xs
-      else if oneSchemaKey k then val ← expand doc v (p ++ "/" ++ k) seen (depth+1)
+      else if oneSchemaKey k && !(k == "additionalProperties" && v.getBool?.isOk) then
+        val ← expand doc v (p ++ "/" ++ k) seen (depth+1)
       out := (k,val) :: out
     if let some r := at? j "$ref" then
       let ref ← liftM (str r p)
@@ -154,7 +238,7 @@ private def content (doc j : Json) (p : String) : M (List (String × Schema)) :=
         (media == "application/json" || media.endsWith "+json")) || media.contains '*' || media.contains ';' then
       unknown s!"{p}/{media}: only explicit JSON media types are supported"
     only (p++"/"++media) entry ["schema","example","examples"]
-    let s ← schema doc ((at? entry "schema").getD (.bool true)) (p ++ "/" ++ media ++ "/schema")
+    let s ← schema doc ((at? entry "schema").getD emptyObj) (p ++ "/" ++ media ++ "/schema")
     result := (media,s) :: result
   return result
 
@@ -185,20 +269,24 @@ private def methods := ["get","put","post","delete","options","head","patch","tr
 
 private def project (doc : Json) (p : String) : M (List Op) := do
   let v ← reqString doc "openapi" p
-  if !(v.startsWith "3.1." && (v.drop 4).toString.toNat?.isSome) then unknown s!"{p}: unsupported OpenAPI version {v}; expected 3.1.x"
+  if !((v.startsWith "3.1." || v.startsWith "3.0.") && (v.drop 4).toString.toNat?.isSome) then
+    unknown s!"{p}: unsupported OpenAPI version {v}; expected 3.0.x or 3.1.x"
   only p doc ["openapi","info","paths","components","tags","externalDocs","jsonSchemaDialect"]
   if let some dial := at? doc "jsonSchemaDialect" then
+    if is30 doc then unknown s!"{p}: jsonSchemaDialect is unsupported in OpenAPI 3.0"
     if !(["https://spec.openapis.org/oas/3.1/dialect/base","https://json-schema.org/draft/2020-12/schema"].contains (← str dial p)) then
       unknown s!"{p}: unsupported jsonSchemaDialect"
   let info ← get doc "info" p
   let _ ← reqString info "title" p
   let _ ← reqString info "version" p
   if let some cs := at? doc "components" then
-    only (p++"/components") cs ["schemas","parameters","requestBodies","responses","pathItems"]
+    let supported := ["schemas","parameters","requestBodies","responses"]
+    only (p++"/components") cs (if is30 doc then supported else "pathItems" :: supported)
   let paths ← pairs (p++"/paths") (← get doc "paths" p)
   let mut ops := []
   for (path,rawItem) in paths do
     if !path.startsWith "/" then unknown s!"{p}/paths/{path}: unsupported path key"
+    if is30 doc && (at? rawItem "$ref").isSome then unknown s!"{p}{path}: unsupported 3.0 Path Item reference"
     let pathItem ← objectRef doc rawItem "pathItems" (p++path)
     only (p++path) pathItem (["summary","description","parameters"] ++ methods)
     let base ← params doc ((at? pathItem "parameters").getD (.arr #[])) (p ++ path ++ "/parameters")
@@ -217,7 +305,9 @@ private def project (doc : Json) (p : String) : M (List Op) := do
         body := some (← content doc (← get b "content" name) (name ++ "/requestBody/content"))
       let mut rs := []
       for (code,entry) in ← pairs name (← get op "responses" name) do
-        if code.length != 3 || !code.toList.all Char.isDigit || !(code.toNat?.any (fun k => k >= 100 && k <= 599)) then
+        let specific := code.length == 3 && code.toList.all Char.isDigit &&
+          code.toNat?.any (fun k => k >= 100 && k <= 599)
+        if !specific && !["1XX","2XX","3XX","4XX","5XX","default"].contains code then
           unknown s!"{name}/responses/{code}: unsupported response selector"
         let e ← objectRef doc entry "responses" name
         only name e ["description","content"]
@@ -233,9 +323,11 @@ structure Finding where
   location : String
   direction : String
   result : Outcome
+  /-- One concrete HTTP status exercising the selected response definitions. -/
+  response : Option (Nat × String × Option String) := none
 
 private def mkFinding (op loc dir : String) (s : Status) (msg : String) : Finding :=
-  ⟨op,loc,dir,{status := s, message := msg}⟩
+  ⟨op,loc,dir,{status := s, message := msg},none⟩
 
 private def diff (op loc : String) (d : ApiDirection) (a b : Schema) : Finding := Id.run do
   let dir := if d == .request then "request" else "response"
@@ -248,7 +340,10 @@ private def diff (op loc : String) (d : ApiDirection) (a b : Schema) : Finding :
       if let .ok w' := Json.parse j.compress >>= JsonFront.toJVal Cli.maxDepth then
         let (src,dst) := if d == .request then (a,b) else (b,a)
         if IsWitness src dst w' then
-          return ⟨op,loc,dir,{status := .incompatible, counterexample := some j,message := kind}⟩
+          let minimum := if minimalWitnessB src dst w' then some w'.witnessCost else none
+          let outcome : Outcome :=
+            { status := .incompatible, counterexample := some j, message := kind, minimumCost := minimum }
+          return ⟨op, loc, dir, outcome, none⟩
     return mkFinding op loc dir .unknown "counterexample failed JSON round-trip"
 
 private def compare (a b : List Op) : Array Finding := Id.run do
@@ -275,14 +370,24 @@ private def compare (a b : List Op) : Array Finding := Id.run do
       let loc := "requestBody/content/" ++ m
       if let some t := (new.body.getD []).lookup m then fs := fs.push (diff n loc .request s t)
       else fs := fs.push (mkFinding n loc "request" .incompatible "previous request media type removed")
-    for (code,res) in new.responses do
-      let loc := "responses/" ++ code
-      if let some prev := old.responses.lookup code then
-        if res.isEmpty != prev.isEmpty then fs := fs.push (mkFinding n loc "response" .incompatible "response body presence changed")
+    let before := old.responses.map Prod.fst
+    let after := new.responses.map Prod.fst
+    for (key, prior) in apiResponseCases before after do
+      let loc := "responses/" ++ key
+      let some res := new.responses.lookup key |
+        fs := fs.push (mkFinding n loc "response" .unknown "response selector could not be resolved")
+        continue
+      -- Use one concrete status as a reproducer, even when a range or default
+      -- declaration matched. Skip the scan for explicit status selectors.
+      let status := key.toNat? <|> (prior.bind String.toNat?) <|> (List.range' 100 500).find?
+        (fun c => apiResponseSelector after c == some key && apiResponseSelector before c == prior)
+      let decorate := fun (f : Finding) => {f with response := status.map fun c => (c, key, prior)}
+      if let some prev := prior.bind (fun k => old.responses.lookup k) then
+        if res.isEmpty != prev.isEmpty then fs := fs.push (decorate (mkFinding n loc "response" .incompatible "response body presence changed"))
         for (m,t) in res do
-          if let some s := prev.lookup m then fs := fs.push (diff n (loc++"/content/"++m) .response s t)
-          else fs := fs.push (mkFinding n (loc++"/content/"++m) "response" .incompatible "new response media type outside old contract")
-      else fs := fs.push (mkFinding n loc "response" .incompatible "new response status outside old contract")
+          if let some s := prev.lookup m then fs := fs.push (decorate (diff n (loc++"/content/"++m) .response s t))
+          else fs := fs.push (decorate (mkFinding n (loc++"/content/"++m) "response" .incompatible "new response media type outside old contract"))
+      else fs := fs.push (decorate (mkFinding n loc "response" .incompatible "new response status outside old contract"))
   return fs
 
 structure Report where
@@ -299,7 +404,7 @@ private def evaluate (a b : String) : M Report := do
   let findings := fs.filter (fun f => f.result.status != .compatible)
   let status := if findings.any (fun f => f.result.status == .incompatible) then Status.incompatible
     else if !findings.isEmpty then Status.unknown else Status.compatible
-  return ⟨status, "OpenAPI 3.1 JSON contract comparison", old.length, new.length, findings⟩
+  return ⟨status, "OpenAPI JSON contract comparison", old.length, new.length, findings⟩
 
 def run (a b : String) : Report :=
   match evaluate a b with
@@ -311,11 +416,20 @@ def Report.toJson (r : Report) : Json := Json.mkObj [
   ("operationCounts",Json.mkObj [("old",Lean.toJson r.oldCount),("new",Lean.toJson r.newCount)]),
   ("findings",.arr (r.findings.map fun f => Json.mkObj
     ([("operation",.str f.operation),("location",.str f.location),("direction",.str f.direction)] ++
+    (match f.response with
+     | some (code, key, prior) =>
+       [("statusCode", Lean.toJson code), ("newSelector", .str key), ("oldSelector", Lean.toJson prior)]
+     | none => []) ++
     (f.result.toJson.getObj?.toOption.map (·.toList)).getD [])))]
 
 def Report.toText (r : Report) : String :=
   String.intercalate "\n" ([s!"{r.status.name}: {r.message} ({r.oldCount} old operations, {r.newCount} new)"] ++
-    r.findings.toList.map (fun f => s!"{f.operation} {f.location} [{f.direction}]: {f.result.toText}"))
+    r.findings.toList.map (fun f =>
+      let detail := match f.response with
+        | some (code, key, prior) =>
+          s!" HTTP {code} (old {prior.getD "undeclared"}, new {key})"
+        | none => ""
+      s!"{f.operation} {f.location} [{f.direction}]{detail}: {f.result.toText}"))
 
 end OpenApi
 end SchemaFits

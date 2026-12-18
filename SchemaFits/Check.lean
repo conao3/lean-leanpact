@@ -1,4 +1,4 @@
-import SchemaFits.Subsume
+import SchemaFits.Minimal
 import SchemaFits.WitnessSearch
 
 /-!
@@ -467,10 +467,6 @@ def samplePool (fuel : Nat) (s : Schema) : List JVal :=
         fromEnum ++ sc ++ extraArrUniq ++ objs
     (raw.filter (fun v => validate s v && v.uniqueKeys)).take 24
 
-/-- Executable check that `w` is a genuine JSON counterexample to `Compatible a b`. -/
-def IsWitness (a b : Schema) (w : JVal) : Bool :=
-  validate a w && !validate b w && w.uniqueKeys
-
 /-- Constructive candidate witnesses for `Accepts a w ∧ ¬ Accepts b w` (fuel-bounded). -/
 def candidatesFuel (fuel : Nat) (a b : Schema) : List JVal :=
   match fuel with
@@ -814,9 +810,16 @@ private def checkedWitness (a b : Schema) : Option JVal := do
   let w ← initialWitness a b
   [WitnessSearch.minimize (IsWitness a b) w, w].find? (IsWitness a b)
 
-/-- Sound compatibility checker. Search exhaustion is explicitly inconclusive. -/
+/-- Sound compatibility checker. The exact path classifies the whole language.
+On general inputs, failed search remains explicitly inconclusive. -/
 def check (a b : Schema) : Verdict :=
-  if subsumes a b then .compatible
+  if exactDomain a b then
+    if a.structuralEq b then .compatible
+    else
+      match exactMinimum? a b with
+      | none => .compatible
+      | some w => if IsWitness a b w then .incompatible w else .unknown
+  else if subsumes a b then .compatible
   else
     match checkedWitness a b with
     | some w => .incompatible w
@@ -826,8 +829,14 @@ theorem check_compatible_sound {a b : Schema} (h : check a b = .compatible) :
     Compatible a b := by
   unfold check at h
   split at h
-  · exact subsumes_sound ‹_›
-  · cases hfind : checkedWitness a b <;> simp [hfind] at h
+  · split at h
+    · exact structuralEq_sound ‹_›
+    · split at h
+      · exact (exactMinimum_none_iff ‹_›).mp ‹_›
+      · split at h <;> contradiction
+  · split at h
+    · exact subsumes_sound ‹_›
+    · cases hfind : checkedWitness a b <;> simp [hfind] at h
 
 /-- The final value, not merely the generator's original proposal, passes
 all three executable witness gates. -/
@@ -835,18 +844,84 @@ theorem check_incompatible_isWitness {a b : Schema} {w : JVal}
     (h : check a b = .incompatible w) : IsWitness a b w = true := by
   unfold check at h
   split at h
-  · cases h
-  · unfold checkedWitness at h
-    cases hi : initialWitness a b with
-    | none => simp [hi] at h
-    | some v =>
-      simp [hi] at h
-      cases hf : [WitnessSearch.minimize (IsWitness a b) v, v].find? (IsWitness a b) with
-      | none => simp [hf] at h
-      | some u =>
-        simp [hf] at h
-        cases h
-        exact List.find?_some hf
+  · split at h
+    · contradiction
+    · split at h
+      · contradiction
+      · split at h
+        · cases h; assumption
+        · contradiction
+  · split at h
+    · contradiction
+    · unfold checkedWitness at h
+      cases hi : initialWitness a b with
+      | none => simp [hi] at h
+      | some v =>
+        simp [hi] at h
+        cases hf : [WitnessSearch.minimize (IsWitness a b) v, v].find? (IsWitness a b) with
+        | none => simp [hf] at h
+        | some u =>
+          simp [hf] at h
+          cases h
+          exact List.find?_some hf
+
+/-- With a well-formed finite cover or an integer partition, search cannot
+run out of candidates. This is a theorem about the actual checker. -/
+theorem check_exact_decisive {a b : Schema} (hex : exactDomain a b = true)
+    (hk : WellFormedCover a) : check a b ≠ .unknown := by
+  unfold check
+  simp only [hex, ↓reduceIte]
+  split
+  · simp
+  · cases h : exactMinimum? a b with
+    | none => simp
+    | some w =>
+      have hcert := (minimalWitnessB_iff hex).mpr ⟨exactMinimum_minimal h, exactMinimum_uniqueKeys hk h⟩
+      have hw := (Bool.and_eq_true_iff.mp hcert).1
+      simp [hw]
+
+private theorem check_incompatible_exact {a b : Schema} {w : JVal}
+    (hex : exactDomain a b = true) (h : check a b = .incompatible w) :
+    exactMinimum? a b = some w := by
+  unfold check at h
+  simp only [hex, ↓reduceIte] at h
+  split at h
+  · contradiction
+  · split at h
+    · contradiction
+    · split at h
+      · cases h; assumption
+      · contradiction
+
+/-- Optimality is quantified over all separating values, not just generated
+candidates or the finite list of representatives. -/
+theorem check_incompatible_minimal {a b : Schema} {w : JVal}
+    (hex : exactDomain a b = true) (h : check a b = .incompatible w) :
+    MinimalWitness a b w := exactMinimum_minimal (check_incompatible_exact hex h)
+
+/-- Even when a finite cover is also available, an integer witness is
+closest to zero among all separating instances. -/
+theorem check_integer_minimum {a b : Schema} {w : JVal}
+    (hi : integerFragment a b = true) (h : check a b = .incompatible w) :
+    ∃ n : Int, w = .num (n : Rat) ∧ ∀ v, Accepts a v → ¬ Accepts b v →
+      ∃ z : Int, v = .num (z : Rat) ∧ n.natAbs ≤ z.natAbs := by
+  have he := check_incompatible_exact (by simp [exactDomain, hi]) h
+  simp only [exactMinimum?, hi, ↓reduceIte] at he
+  obtain ⟨n, hn, _, _, hm⟩ := integerWitness_minimal he
+  exact ⟨n, hn, hm⟩
+
+/-- If serialization preserves JSON equality and produces unique object
+keys, the re-parsed witness passes the minimality certificate. Parsing and
+printing remain outside this theorem. -/
+theorem check_roundtrip_minimality {a b : Schema} {w v : JVal}
+    (hex : exactDomain a b = true) (h : check a b = .incompatible w)
+    (heq : JVal.jsonEq w v) (hk : v.uniqueKeys = true) :
+    minimalWitnessB a b v = true := by
+  obtain ⟨ha, hb, hm⟩ := check_incompatible_minimal hex h
+  refine (minimalWitnessB_iff hex).mpr ⟨⟨(Accepts_jsonEq heq).mp ha,
+    fun hv => hb ((Accepts_jsonEq heq).mpr hv), ?_⟩, hk⟩
+  rw [← witnessCost_jsonEq heq]
+  exact hm
 
 theorem check_incompatible_sound {a b : Schema} {w : JVal}
     (h : check a b = .incompatible w) : Accepts a w ∧ ¬ Accepts b w := by
@@ -862,5 +937,25 @@ theorem check_incompatible_uniqueKeys {a b : Schema} {w : JVal}
   have hw := check_incompatible_isWitness h
   simp only [IsWitness, Bool.and_eq_true] at hw
   exact hw.2
+
+/-- On the exact domain, every true inclusion is reported by the checker. -/
+theorem check_exact_compatible_iff {a b : Schema} (hex : exactDomain a b = true) :
+    check a b = .compatible ↔ Compatible a b := by
+  refine ⟨check_compatible_sound, fun hc => ?_⟩
+  simp [check, hex, (exactMinimum_none_iff hex).mpr hc]
+
+/-- Every failing inclusion on this domain yields a globally minimal witness.
+Malformed association lists are excluded solely by the finite-cover premise. -/
+theorem check_exact_incompatible_iff {a b : Schema} (hex : exactDomain a b = true)
+    (hk : WellFormedCover a) :
+    (∃ w, check a b = .incompatible w ∧ MinimalWitness a b w) ↔ ¬ Compatible a b := by
+  constructor
+  · rintro ⟨w, _, ha, hb, _⟩ hc
+    exact hb (hc w ha)
+  · intro h
+    cases he : check a b with
+    | compatible => exact (h (check_compatible_sound he)).elim
+    | incompatible w => exact ⟨w, rfl, check_incompatible_minimal hex he⟩
+    | unknown => exact (check_exact_decisive hex hk he).elim
 
 end SchemaFits
