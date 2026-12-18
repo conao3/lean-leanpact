@@ -171,6 +171,55 @@ PAIRS = [
     ({"type": "object", "properties": {"a": False}}, {"type": "object", "properties": {"a": {"type": "string"}}}),
     (True, {"type": "object"}),
     (False, False),
+    # Stage 2: recursive objects, arrays, $ref/$defs, composition, conditionals, multipleOf, object keywords
+    ({"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 18}}, "required": ["age"]}}, "required": ["user"]},
+     {"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 0}}}}, "required": ["user"]}),
+    ({"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 0}}}}},
+     {"type": "object", "properties": {"user": {"type": "object", "properties": {"age": {"type": "integer", "minimum": 18}}, "required": ["age"]}}, "required": ["user"]}),
+    ({"type": "array", "prefixItems": [{"type": "integer"}], "items": {"type": "string"}},
+     {"type": "array", "prefixItems": [{"type": "number"}], "items": {"type": ["string", "null"]}}),
+    ({"type": "array", "prefixItems": [{"type": "number"}], "items": {"type": "string"}},
+     {"type": "array", "prefixItems": [{"type": "integer"}], "items": {"type": "string"}}),
+    ({"type": "array", "uniqueItems": True}, {"type": "array"}),
+    ({"type": "array"}, {"type": "array", "uniqueItems": True}),
+    ({"type": "array", "contains": {"type": "integer"}, "minContains": 2},
+     {"type": "array", "contains": {"type": "number"}, "minContains": 1}),
+    ({"type": "integer", "multipleOf": 6}, {"type": "integer", "multipleOf": 3}),
+    ({"type": "integer", "multipleOf": 3}, {"type": "integer", "multipleOf": 6}),
+    ({"$defs": {"pos": {"type": "integer", "minimum": 1}}, "$ref": "#/$defs/pos"},
+     {"type": "integer", "minimum": 0}),
+    ({"$defs": {"a/b": {"type": "string", "minLength": 2}}, "$ref": "#/$defs/a~1b", "maxLength": 5},
+     {"type": "string", "minLength": 1}),
+    ({"allOf": [{"type": "integer", "minimum": 0}, {"type": "integer", "maximum": 10}]},
+     {"anyOf": [{"type": "integer", "maximum": 10}, {"type": "string"}]}),
+    ({"oneOf": [{"type": "integer"}, {"type": "string"}]},
+     {"type": ["integer", "string"]}),
+    ({"not": {"type": "string"}}, {"not": {"type": "string", "minLength": 1}}),
+    ({"if": {"type": "integer"}, "then": {"minimum": 10}, "else": {"type": "string"}},
+     {"if": {"type": "integer"}, "then": {"minimum": 0}, "else": {"type": ["string", "null"]}}),
+    ({"type": "object", "minProperties": 2, "maxProperties": 4},
+     {"type": "object", "minProperties": 1, "maxProperties": 5}),
+    ({"type": "object", "minProperties": 1},
+     {"type": "object", "minProperties": 2}),
+    ({"type": "object", "propertyNames": {"minLength": 3}},
+     {"type": "object", "propertyNames": {"minLength": 1}}),
+    ({"type": "object", "dependentRequired": {"a": ["b", "c"]}},
+     {"type": "object", "dependentRequired": {"a": ["b"]}}),
+    ({"type": "object", "dependentRequired": {"a": ["b"]}},
+     {"type": "object", "dependentRequired": {"a": ["b", "c"]}}),
+    # Stage 3: verified regex support (pattern and patternProperties)
+    ({"type": "string", "pattern": "^[a-z]+$"}, {"type": "string", "pattern": "^[a-z0-9]+$"}),
+    ({"type": "string", "pattern": "^[a-z0-9]+$"}, {"type": "string", "pattern": "^[a-z]+$"}),
+    ({"type": "string", "pattern": "^foo$"}, {"type": "string", "pattern": "^(foo|bar)$"}),
+    ({"type": "string", "pattern": "^(foo|bar)$"}, {"type": "string", "pattern": "^foo$"}),
+    ({"type": "string", "pattern": "^a@b$"}, {"type": "string", "pattern": "@"}),
+    ({"type": "string", "enum": ["abc", "def"]}, {"type": "string", "pattern": "^[a-z]{3}$"}),
+    ({"type": "object", "patternProperties": {"^S_": {"type": "integer"}}},
+     {"type": "object", "patternProperties": {"^S_": {"type": "number"}}}),
+    ({"type": "object", "patternProperties": {"^S_": {"type": "number"}}},
+     {"type": "object", "patternProperties": {"^S_": {"type": "integer"}}}),
+    ({"type": "object", "properties": {"id": {"type": "integer"}}, "patternProperties": {"^S_": {"type": "string"}}, "additionalProperties": False},
+     {"type": "object", "properties": {"id": {"type": "number"}}, "patternProperties": {"^S_": {"type": ["string", "null"]}}, "additionalProperties": False}),
 ]
 
 
@@ -215,10 +264,14 @@ def check_errors(binary):
     out = json.loads(stdout)
     if code != 3 or out["result"] != "error":
         fail("--json error output")
-    code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "pattern.json"), ex)
+    code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unevaluated.json"), ex)
     out = json.loads(stdout)
-    if out.get("unsupported", {}).get("old") != ["#/properties/email/pattern"]:
+    if code != 2 or out.get("unsupported", {}).get("old") != ["#/unevaluatedProperties"]:
         fail(f"unsupported keyword report: {out!r}")
+    code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unsupported-regex.json"), ex)
+    out = json.loads(stdout)
+    if code != 2 or out["result"] != "unknown":
+        fail(f"unsupported regex report: {out!r}")
 
 
 def main():

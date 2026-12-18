@@ -348,6 +348,20 @@ def samplePool (fuel : Nat) (s : Schema) : List JVal :=
         (match thenS with | some t => samplePool fuel t | none => []) ++
         (match elseS with | some e => samplePool fuel e | none => []) ++
         [.null, .bool true, .num 0, .str "a", .arr [], .obj []]
+      | .pattern rx =>
+        (rx.sampleStrings 4).map JVal.str ++ [.str "", .str "a", .str "0", .str "!", .null]
+      | .patProps pats knownKeys add =>
+        let fromPats := pats.flatMap fun (rx, sub) =>
+          let ks := (rx.sampleStrings 2).take 2
+          let vs := (samplePool fuel sub).take 2
+          ks.flatMap fun k => vs.map fun v => JVal.obj [(k, v)]
+        let fromAdd :=
+          match add with
+          | none => []
+          | some a =>
+            let k := freshKey knownKeys
+            ((samplePool fuel a).take 2).map fun v => JVal.obj [(k, v)]
+        [.obj []] ++ fromPats ++ fromAdd ++ [.null]
       | .atom base mult enumAny pref items uniq cont props req add minP _maxP pnames depReq depSch =>
         let fromEnum := match enumAny with | some es => es | none => []
         let sc := scalarSamples base mult
@@ -479,6 +493,55 @@ def candidatesFuel (fuel : Nat) (a b : Schema) : List JVal :=
         (match thenB with | some t => candidatesFuel fuel a t | none => []) ++
         (match elseB with | some e => candidatesFuel fuel a e | none => []) ++
         candidatesFuel fuel a ifB
+      | .pattern rx1, .pattern rx2 =>
+        let s1 := rx1.sampleStrings 4
+        let s2 := rx2.sampleStrings 4
+        let extra := ["", "a", "b", "0", "1", "A", "_", "!", "@", "ab", "a0", "0a", "a_b", "a@b", "foo", "bar"]
+        ((s1 ++ s2 ++ extra).eraseDups).map JVal.str
+      | _, .pattern rx2 =>
+        let s2 := rx2.sampleStrings 4
+        let extra := ["", "a", "b", "0", "1", "A", "_", "!", "@", "ab", "a0", "0a", "a_b", "a@b", "foo", "bar"]
+        ((s2 ++ extra).eraseDups).map JVal.str
+      | .pattern rx1, _ =>
+        ((rx1.sampleStrings 4).eraseDups).map JVal.str ++ [.null, .bool true, .num 0, .arr [], .obj []]
+      | .patProps pats1 _ _, .patProps pats2 kk2 add2 =>
+        let fromPats2 := pats2.flatMap fun (rx2, s2) =>
+          let ks := (rx2.sampleStrings 3).take 3
+          let fromPats1 := pats1.flatMap fun (_, s1) =>
+            ((candidatesFuel fuel s1 s2).filter (IsWitness s1 s2)).take 3
+          let badVals := ((candidatesFuel fuel Schema.top s2).filter (IsWitness Schema.top s2)).take 3
+          let fallback := [.null, .bool true, .num 0, .num (1/2), .str "a", .arr [], .obj []]
+          ks.flatMap fun k => (fromPats1 ++ badVals ++ fallback).map fun v => JVal.obj [(k, v)]
+        let fromAdd2 :=
+          match add2 with
+          | none => []
+          | some a2 =>
+            let ks := [freshKey kk2, "extra", "other", "x", "z", "___"]
+            let badVals := ((candidatesFuel fuel Schema.top a2).filter (IsWitness Schema.top a2)).take 3
+            let fallback := [.null, .bool true, .num 0, .num (1/2), .str "a", .arr [], .obj []]
+            ks.flatMap fun k => (badVals ++ fallback).map fun v => JVal.obj [(k, v)]
+        [.obj []] ++ fromPats2 ++ fromAdd2
+      | _, .patProps pats2 kk2 add2 =>
+        let fromPats2 := pats2.flatMap fun (rx2, s2) =>
+          let ks := (rx2.sampleStrings 3).take 3
+          let badVals := ((candidatesFuel fuel Schema.top s2).filter (IsWitness Schema.top s2)).take 3
+          let fallback := [.null, .bool true, .num 0, .num (1/2), .str "a", .arr [], .obj []]
+          ks.flatMap fun k => (badVals ++ fallback).map fun v => JVal.obj [(k, v)]
+        let fromAdd2 :=
+          match add2 with
+          | none => []
+          | some a2 =>
+            let ks := [freshKey kk2, "extra", "other", "x", "z", "___"]
+            let badVals := ((candidatesFuel fuel Schema.top a2).filter (IsWitness Schema.top a2)).take 3
+            let fallback := [.null, .bool true, .num 0, .num (1/2), .str "a", .arr [], .obj []]
+            ks.flatMap fun k => (badVals ++ fallback).map fun v => JVal.obj [(k, v)]
+        [.obj []] ++ fromPats2 ++ fromAdd2
+      | .patProps pats1 _ _, _ =>
+        let fromPats1 := pats1.flatMap fun (rx1, s1) =>
+          let ks := (rx1.sampleStrings 3).take 3
+          let vs := (samplePool (min fuel 3) s1).take 2
+          ks.flatMap fun k => vs.map fun v => JVal.obj [(k, v)]
+        [.obj []] ++ fromPats1 ++ [.null, .bool true, .num 0, .str "a", .arr []]
       | .atom b1 m1 e1 p1 i1 u1 _c1 pr1 r1 a1 min1 max1 pn1 dr1 _ds1,
         .atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 _min2 max2 pn2 dr2 ds2 =>
         let scDiff := scalarDiffCandidates b1 b2 m1 m2
@@ -593,12 +656,20 @@ def candidatesFuel (fuel : Nat) (a b : Schema) : List JVal :=
                   badKeys.filterMap fun k =>
                     (samplePool (min fuel 3) (atomPropSchema pr1 a1 k)).head?.map fun v =>
                       .obj (setMember baseM k v)
-              -- Violate dependentRequired / dependentSchemas
+              -- Violate dependentRequired / dependentSchemas (satisfying dr1's own dependencies for k)
               let depViolations :=
                 let drKeys := dr2.map Prod.fst ++ ds2.map Prod.fst
                 drKeys.eraseDups.filterMap fun k =>
                   (samplePool (min fuel 3) (atomPropSchema pr1 a1 k)).head?.map fun v =>
-                    .obj (setMember baseM k v)
+                    let m1 := setMember baseM k v
+                    let need1 := (dr1.lookup k).getD []
+                    let m2 := need1.foldl (fun acc r =>
+                      if acc.any (fun p => p.1 == r) then acc
+                      else
+                        match (samplePool (min fuel 3) (atomPropSchema pr1 a1 r)).head? with
+                        | some rv => setMember acc r rv
+                        | none => acc) m1
+                    .obj m2
               [.obj baseM] ++ propViolations ++ addViolations ++ propCountViolations ++
                 pnameViolations ++ depViolations
         scDiff ++ e1List ++ e2List ++ arrDiff ++ objDiff

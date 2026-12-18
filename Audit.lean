@@ -1,11 +1,6 @@
 import SchemaFits
 
-/-!
-# Axiom audit
-
-Every theorem in `SchemaFits` is printed with `#print axioms` here.
-Only `propext`, `Classical.choice`, and `Quot.sound` are permitted.
--/
+/-! Axiom audit: every public theorem in `SchemaFits` must use only standard Lean axioms. -/
 
 #print axioms SchemaFits.mem_of_lookup_eq_some
 #print axioms SchemaFits.sizeOf_lt_of_mem
@@ -23,6 +18,15 @@ Only `propext`, `Classical.choice`, and `Quot.sound` are permitted.
 #print axioms SchemaFits.Examples.array_widening
 #print axioms SchemaFits.Examples.multipleOf_6_implies_3
 #print axioms SchemaFits.Examples.allOf_to_anyOf
+#print axioms SchemaFits.Regex.mkSeq_iff
+#print axioms SchemaFits.Regex.mkAlt_iff
+#print axioms SchemaFits.Regex.nullable_iff
+#print axioms SchemaFits.Regex.deriv_iff
+#print axioms SchemaFits.Regex.matchesChars_iff
+#print axioms SchemaFits.Regex.matchesB_iff
+#print axioms SchemaFits.rangesSubset_sound
+#print axioms SchemaFits.Regex.subsumesF_sound
+#print axioms SchemaFits.Regex.subsumes_sound
 #print axioms SchemaFits.rat_eq_intCast_of_den_eq_one
 #print axioms SchemaFits.rat_ceil_sub_one_lt
 #print axioms SchemaFits.rat_le_intCast_iff_ceil_le
@@ -67,11 +71,6 @@ Only `propext`, `Classical.choice`, and `Quot.sound` are permitted.
 #print axioms SchemaFits.mergeAtomList_sound
 #print axioms SchemaFits.multipleOfSub_sound
 #print axioms SchemaFits.countSat_mono
-#print axioms SchemaFits.jsonEq_trans
-#print axioms SchemaFits.jsonEqList_trans
-#print axioms SchemaFits.jsonEqObjHas_trans
-#print axioms SchemaFits.jsonEqObjHas_lift
-#print axioms SchemaFits.jsonEqObjSub_trans
 #print axioms SchemaFits.scalarAccepts_withoutObj
 #print axioms SchemaFits.nodup_reverse_list
 #print axioms SchemaFits.nodup_eraseDups_list
@@ -92,10 +91,6 @@ Only `propext`, `Classical.choice`, and `Quot.sound` are permitted.
 #print axioms SchemaFits.Prim.matches_iff
 #print axioms SchemaFits.enumB_iff
 #print axioms SchemaFits.scalarB_iff
-#print axioms SchemaFits.jsonEqB_iff
-#print axioms SchemaFits.jsonEqListB_iff
-#print axioms SchemaFits.jsonEqObjSubB_iff
-#print axioms SchemaFits.jsonEqObjHasB_iff
 #print axioms SchemaFits.allUniqueJsonB_iff
 #print axioms SchemaFits.countP_eq_iff_countSat
 #print axioms SchemaFits.countSat_iff_congr

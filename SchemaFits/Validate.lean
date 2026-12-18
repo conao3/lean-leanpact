@@ -144,6 +144,22 @@ def validate : Schema → JVal → Bool
       match thenS with | none => true | some t => validate t v
     else
       match elseS with | none => true | some e => validate e v
+  | .pattern rx, v =>
+    match v with
+    | .str t => rx.matchesB t
+    | _ => true
+  | .patProps pats knownKeys add, v =>
+    match v with
+    | .obj kvs =>
+      kvs.all (fun (k, x) =>
+        pats.attach.all (fun ⟨(rx, s), _h⟩ => !rx.matchesB k || validate s x)) &&
+      (match add with
+       | none => true
+       | some a =>
+         kvs.all (fun (k, x) =>
+           if knownKeys.contains k || pats.any (fun (rx, _) => rx.matchesB k) then true
+           else validate a x))
+    | _ => true
 termination_by s _ => sizeOf s
 decreasing_by
   all_goals
@@ -399,6 +415,90 @@ theorem validate_iff (s : Schema) (v : JVal) : validate s v = true ↔ Accepts s
           rw [ih e v he]
           exact ⟨fun hev => ⟨fun h => False.elim (hifN h), fun _ e' heq => by cases heq; exact hev⟩,
                  fun ⟨_, h2⟩ => h2 hifN e rfl⟩
+    | pattern rx =>
+      rw [validate.eq_def, Accepts]
+      cases v with
+      | str t =>
+        simp only [Regex.matchesB_iff]
+        exact ⟨fun h t' ht => by cases ht; exact h, fun h => h t rfl⟩
+      | _ =>
+        simp
+    | patProps pats knownKeys add =>
+      rw [validate.eq_def, Accepts]
+      cases v with
+      | obj kvs =>
+        simp only [Bool.and_eq_true]
+        constructor
+        · rintro ⟨hp, ha⟩ kvs' hkv
+          cases hkv
+          constructor
+          · intro k x hkx rx s hmem hmatch
+            rw [List.all_eq_true] at hp
+            have hkv' := hp (k, x) hkx
+            rw [List.all_eq_true] at hkv'
+            have hs := hkv' ⟨(rx, s), hmem⟩ (List.mem_attach _ _)
+            simp only [Bool.or_eq_true, Bool.not_eq_true'] at hs
+            have hmb : rx.matchesB k = true := (Regex.matchesB_iff rx k).2 hmatch
+            rcases hs with hno | hval
+            · rw [hmb] at hno; cases hno
+            · have hsz : sizeOf s ≤ fuel := by have := sizeOf_snd_lt_of_mem hmem; simp at hle; omega
+              exact (ih s x hsz).1 hval
+          · intro k x hkx hnotk hnomatch a hadd
+            rw [hadd] at ha
+            rw [List.all_eq_true] at ha
+            have hka := ha (k, x) hkx
+            dsimp only at hka
+            have hck : knownKeys.contains k = false := by
+              cases hc : knownKeys.contains k with
+              | false => rfl
+              | true => exact False.elim (hnotk (List.contains_iff_mem.1 hc))
+            have hcp : pats.any (fun (rx, _) => rx.matchesB k) = false := by
+              cases hpa : pats.any (fun (rx, _) => rx.matchesB k) with
+              | false => rfl
+              | true =>
+                rw [List.any_eq_true] at hpa
+                obtain ⟨⟨rx, s⟩, hmem, hm⟩ := hpa
+                exact False.elim (hnomatch rx s hmem ((Regex.matchesB_iff rx k).1 hm))
+            rw [hck, hcp] at hka
+            simp only [Bool.false_or, Bool.false_eq_true, ite_false] at hka
+            have hsz : sizeOf a ≤ fuel := by subst hadd; simp at hle; omega
+            exact (ih a x hsz).1 hka
+        · intro hall
+          obtain ⟨hp, ha⟩ := hall kvs rfl
+          constructor
+          · rw [List.all_eq_true]
+            intro ⟨k, x⟩ hkx
+            rw [List.all_eq_true]
+            intro ⟨⟨rx, s⟩, hmem⟩ _
+            dsimp only
+            cases hm : rx.matchesB k with
+            | false => rfl
+            | true =>
+              simp only [Bool.not_true, Bool.false_or]
+              have hsz : sizeOf s ≤ fuel := by have := sizeOf_snd_lt_of_mem hmem; simp at hle; omega
+              exact (ih s x hsz).2 (hp k x hkx rx s hmem ((Regex.matchesB_iff rx k).1 hm))
+          · cases hadd : add with
+            | none => rfl
+            | some a =>
+              rw [List.all_eq_true]
+              intro ⟨k, x⟩ hkx
+              dsimp only
+              cases hskip : (knownKeys.contains k || pats.any (fun (rx, _) => rx.matchesB k)) with
+              | true => rfl
+              | false =>
+                simp only [Bool.false_eq_true, ite_false]
+                simp only [Bool.or_eq_false_iff] at hskip
+                have hnotk : k ∉ knownKeys := fun hm => by
+                  have := List.contains_iff_mem.2 hm; rw [hskip.1] at this; cases this
+                have hnomatch : ∀ rx s, (rx, s) ∈ pats → ¬ rx.Matches k.toList := by
+                  intro rx s hmem hmatch
+                  have : pats.any (fun (rx, _) => rx.matchesB k) = true :=
+                    List.any_eq_true.2 ⟨(rx, s), hmem, (Regex.matchesB_iff rx k).2 hmatch⟩
+                  rw [hskip.2] at this; cases this
+                have hsz : sizeOf a ≤ fuel := by subst hadd; simp at hle; omega
+                exact (ih a x hsz).2 (ha k x hkx hnotk hnomatch a hadd)
+      | _ =>
+        simp
     | atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch =>
       rw [validate.eq_def, Accepts]
       simp only [Bool.and_eq_true, and_assoc]

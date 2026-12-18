@@ -264,10 +264,10 @@ theorem mergeTwoAtoms_sound {s1 s2 m : Schema} {v : JVal}
     (hm : mergeTwoAtoms s1 s2 = some m) (h1 : Accepts s1 v) (h2 : Accepts s2 v) :
     Accepts m v := by
   cases s1 with
-  | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ => simp [mergeTwoAtoms] at hm
+  | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ | pattern _ | patProps _ _ _ => simp [mergeTwoAtoms] at hm
   | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
     cases s2 with
-    | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ => simp [mergeTwoAtoms] at hm
+    | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ | pattern _ | patProps _ _ _ => simp [mergeTwoAtoms] at hm
     | atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
       simp only [mergeTwoAtoms, Option.some.injEq] at hm
       subst hm
@@ -589,6 +589,8 @@ def Schema.nodeCount : Schema → Nat
   | .allOf xs | .anyOf xs | .oneOf xs => 1 + listCount xs
   | .not s => 1 + s.nodeCount
   | .cond ifS thenS elseS => 1 + ifS.nodeCount + optCount thenS + optCount elseS
+  | .pattern _ => 1
+  | .patProps pats _ add => 1 + patPairCount pats + optCount add
 where
   listCount : List Schema → Nat
     | [] => 0
@@ -596,6 +598,9 @@ where
   pairCount : List (String × Schema) → Nat
     | [] => 0
     | (_, s) :: rest => s.nodeCount + pairCount rest
+  patPairCount : List (Regex × Schema) → Nat
+    | [] => 0
+    | (_, s) :: rest => s.nodeCount + patPairCount rest
   optCount : Option Schema → Nat
     | none => 0
     | some s => s.nodeCount
@@ -627,6 +632,8 @@ mutual
     | fuel + 1, .cond ifS thenS elseS =>
       (match thenS with | some t => schemaEmptyF fuel t | none => schemaEmptyF fuel ifS) &&
       (match elseS with | some e => schemaEmptyF fuel e | none => subsumesF fuel Schema.top ifS)
+    | _ + 1, .pattern _ => false
+    | _ + 1, .patProps _ _ _ => false
 
   /-- Sound disjointness check: if `disjointF fuel a b = true`, then no value is accepted by both. -/
   def disjointF : Nat → Schema → Schema → Bool
@@ -695,6 +702,40 @@ mutual
       | _, .cond ifB thenB elseB =>
         (match thenB with | none => true | some t => disjointF fuel a ifB || subsumesF fuel a t) &&
         (match elseB with | none => true | some e => subsumesF fuel a ifB || subsumesF fuel a e)
+      | .pattern rx1, .pattern rx2 => Regex.subsumes rx1 rx2
+      | .atom b1 _ _ _ _ _ _ _ _ _ _ _ _ _ _, .pattern rx2 =>
+        !b1.types.str ||
+        (match b1.enum with
+         | some es => es.all (fun | .str t => rx2.matchesB t | _ => true)
+         | none => false)
+      | .patProps pats1 kk1 add1, .patProps pats2 kk2 add2 =>
+        let patsOk := pats2.all fun (rx2, s2) =>
+          pats1.any (fun (rx1, s1) => Regex.subsumes rx2 rx1 && subsumesF fuel s1 s2) ||
+          (kk1.isEmpty && pats1.isEmpty &&
+            match add1 with | some a1 => subsumesF fuel a1 s2 | none => subsumesF fuel Schema.top s2)
+        let addOk :=
+          match add2 with
+          | none => true
+          | some a2 =>
+            kk1.all (fun k => kk2.contains k || pats2.any (fun (rx2, _) => rx2.matchesB k)) &&
+            pats1.all (fun (rx1, s1) =>
+              subsumesF fuel s1 a2 || pats2.any (fun (rx2, _) => Regex.subsumes rx1 rx2)) &&
+            (match add1 with | none => subsumesF fuel Schema.top a2 | some a1 => subsumesF fuel a1 a2)
+        patsOk && addOk
+      | .atom b1 _ _ _ _ _ _ pr1 _ a1 _ _ _ _ _, .patProps pats2 kk2 add2 =>
+        !b1.types.obj || (pats2.isEmpty && add2.isNone) ||
+        (let a1s := a1.getD Schema.top
+         let patsOk := pats2.all fun (rx2, s2) =>
+           subsumesF fuel a1s s2 &&
+           pr1.all (fun (k, sp) => !rx2.matchesB k || subsumesF fuel sp s2)
+         let addOk :=
+           match add2 with
+           | none => true
+           | some a2 =>
+             subsumesF fuel a1s a2 &&
+             pr1.all (fun (k, sp) =>
+               kk2.contains k || pats2.any (fun (rx2, _) => rx2.matchesB k) || subsumesF fuel sp a2)
+         patsOk && addOk)
       | .atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1,
         .atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
         let objImp1 :=
@@ -1021,6 +1062,8 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
         · cases he : elseS with
           | none => rw [he] at h; exact hif (ihSub Schema.top ifS h.2 v (accepts_top v))
           | some e => rw [he] at h; exact ihEmpty e h.2 v (hv.2 hif e he)
+      | pattern _ => simp [schemaEmptyF] at h
+      | patProps _ _ _ => simp [schemaEmptyF] at h
     have hDisj : ∀ a b, disjointF (fuel + 1) a b = true → ∀ v, Accepts a v → ¬ Accepts b v := by
       intro a b h v ha hb
       simp only [disjointF, Bool.or_eq_true] at h
@@ -1068,7 +1111,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             rw [Accepts] at ha
             obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
             exact ihDisj x _ (h3 x hx) v hxa hb
-        | cond ifA thenA elseA =>
+        | cond ifA thenA elseA | pattern _ | patProps _ _ _ =>
           cases b with
           | not b' => rw [Accepts] at hb; exact hb (ihSub _ b' h3 v ha)
           | allOf ys =>
@@ -1105,7 +1148,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             rw [Accepts] at hb
             obtain ⟨⟨y, hy⟩, _, hyb⟩ := mem_of_countSat_pos hb
             exact ihDisj _ y (h3 y hy) v ha hyb
-          | cond _ _ _ => simp at h3
+          | cond _ _ _ | pattern _ | patProps _ _ _ => simp at h3
           | atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
             rw [Accepts] at ha hb
             simp only [Bool.or_eq_true, Bool.and_eq_true] at h3
@@ -1376,6 +1419,8 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             · cases he : elseA with
               | none => rw [he] at h; exact ihSub (.not ifA) _ h.2 v (by rw [Accepts]; exact hif)
               | some e => rw [he] at h; exact ihSub e _ h.2 v (ha.2 hif e he)
+          | pattern _ => cases h
+          | patProps _ _ _ => cases h
           | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
             have ha_orig := ha
             rw [Accepts] at ha ⊢
@@ -1651,6 +1696,220 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
                   · exact ihSub _ bds hsubAll (.obj kvs) ha_orig
                   · cases hk'
                     exact ihSub ads bds hsub (.obj kvs) (h1ds k' ads hm1 hpres)
+        | pattern rx2 =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | not a' =>
+            cases a' with
+            | not a'' =>
+              exact ihSub a'' _ h v (Classical.byContradiction fun hna => by
+                rw [Accepts] at ha; exact ha (by rw [Accepts]; exact hna))
+            | _ => simp at h
+          | cond ifA thenA elseA =>
+            simp only [Bool.and_eq_true] at h
+            rw [Accepts] at ha
+            by_cases hif : Accepts ifA v
+            · cases ht : thenA with
+              | none => rw [ht] at h; exact ihSub ifA _ h.1 v hif
+              | some t => rw [ht] at h; exact ihSub t _ h.1 v (ha.1 hif t ht)
+            · cases he : elseA with
+              | none => rw [he] at h; exact ihSub (.not ifA) _ h.2 v (by rw [Accepts]; exact hif)
+              | some e => rw [he] at h; exact ihSub e _ h.2 v (ha.2 hif e he)
+          | pattern rx1 =>
+            rw [Accepts] at ha ⊢
+            intro t ht
+            exact Regex.subsumes_sound h t.toList (ha t ht)
+          | patProps _ _ _ => cases h
+          | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
+            rw [Accepts] at ha
+            rw [Accepts.eq_def]
+            dsimp only
+            intro t ht
+            subst ht
+            have h1s := ha.1
+            simp only [Bool.or_eq_true, Bool.not_eq_true'] at h
+            rcases h with hnostr | henum
+            · have := h1s.1; simp [JVal.kind, Kinds.allows] at this; rw [hnostr] at this; cases this
+            · cases he : b1.enum with
+              | none => rw [he] at henum; cases henum
+              | some es =>
+                rw [he] at henum
+                rw [List.all_eq_true] at henum
+                obtain ⟨p, hp, hpeq⟩ := h1s.2.2.2.2 es he
+                have hm := henum p hp
+                cases p with
+                | str s =>
+                  simp [Prim.toJVal] at hpeq
+                  subst hpeq
+                  exact (Regex.matchesB_iff rx2 s).1 hm
+                | _ => simp [Prim.toJVal] at hpeq
+        | patProps pats2 kk2 add2 =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | not a' =>
+            cases a' with
+            | not a'' =>
+              exact ihSub a'' _ h v (Classical.byContradiction fun hna => by
+                rw [Accepts] at ha; exact ha (by rw [Accepts]; exact hna))
+            | _ => simp at h
+          | cond ifA thenA elseA =>
+            simp only [Bool.and_eq_true] at h
+            rw [Accepts] at ha
+            by_cases hif : Accepts ifA v
+            · cases ht : thenA with
+              | none => rw [ht] at h; exact ihSub ifA _ h.1 v hif
+              | some t => rw [ht] at h; exact ihSub t _ h.1 v (ha.1 hif t ht)
+            · cases he : elseA with
+              | none => rw [he] at h; exact ihSub (.not ifA) _ h.2 v (by rw [Accepts]; exact hif)
+              | some e => rw [he] at h; exact ihSub e _ h.2 v (ha.2 hif e he)
+          | pattern _ => cases h
+          | patProps pats1 kk1 add1 =>
+            rw [Accepts] at ha ⊢
+            intro kvs hkv
+            subst hkv
+            obtain ⟨h1p, h1a⟩ := ha kvs rfl
+            dsimp only at h
+            simp only [Bool.and_eq_true] at h
+            obtain ⟨hPats, hAdd⟩ := h
+            constructor
+            · intro k x hkx rx2 s2 hmem2 hmatch2
+              rw [List.all_eq_true] at hPats
+              have hp2 := hPats (rx2, s2) hmem2
+              simp only [Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true] at hp2
+              rcases hp2 with ⟨⟨rx1, s1⟩, hmem1, hrxsub, hssub⟩ | ⟨⟨hkk, hp1e⟩, haddsub⟩
+              · exact ihSub s1 s2 hssub x (h1p k x hkx rx1 s1 hmem1 (Regex.subsumes_sound hrxsub k.toList hmatch2))
+              · have hnotkk : k ∉ kk1 := by cases kk1 <;> simp at hkk ⊢
+                have hnomatch1 : ∀ rx s, (rx, s) ∈ pats1 → ¬ rx.Matches k.toList := by
+                  cases pats1 <;> simp at hp1e ⊢
+                cases had1 : add1 with
+                | some a1 =>
+                  rw [had1] at haddsub
+                  exact ihSub a1 s2 haddsub x (h1a k x hkx hnotkk hnomatch1 a1 had1)
+                | none =>
+                  rw [had1] at haddsub
+                  exact ihSub Schema.top s2 haddsub x (accepts_top x)
+            · intro k x hkx hnotkk2 hnomatch2 a2 hadd2
+              rw [hadd2] at hAdd
+              simp only [Bool.and_eq_true] at hAdd
+              obtain ⟨⟨hkkOk, hp1Ok⟩, ha1Ok⟩ := hAdd
+              have hnotkk1 : k ∉ kk1 := by
+                intro hmk1
+                rw [List.all_eq_true] at hkkOk
+                have hk := hkkOk k hmk1
+                simp only [Bool.or_eq_true, List.any_eq_true] at hk
+                rcases hk with hk2 | ⟨⟨rx2, s2⟩, hm2, hmb2⟩
+                · exact hnotkk2 (List.contains_iff_mem.1 hk2)
+                · exact hnomatch2 rx2 s2 hm2 ((Regex.matchesB_iff rx2 k).1 hmb2)
+              by_cases hex1 : ∃ rx1 s1, (rx1, s1) ∈ pats1 ∧ rx1.Matches k.toList
+              · obtain ⟨rx1, s1, hmem1, hmatch1⟩ := hex1
+                rw [List.all_eq_true] at hp1Ok
+                have hp1 := hp1Ok (rx1, s1) hmem1
+                simp only [Bool.or_eq_true, List.any_eq_true] at hp1
+                rcases hp1 with hsub1 | ⟨⟨rx2, s2⟩, hmem2, hrxsub⟩
+                · exact ihSub s1 a2 hsub1 x (h1p k x hkx rx1 s1 hmem1 hmatch1)
+                · exact False.elim (hnomatch2 rx2 s2 hmem2 (Regex.subsumes_sound hrxsub k.toList hmatch1))
+              · have hnomatch1 : ∀ rx1 s1, (rx1, s1) ∈ pats1 → ¬ rx1.Matches k.toList :=
+                  fun rx1 s1 hm hmt => hex1 ⟨rx1, s1, hm, hmt⟩
+                cases had1 : add1 with
+                | none =>
+                  rw [had1] at ha1Ok
+                  exact ihSub Schema.top a2 ha1Ok x (accepts_top x)
+                | some a1 =>
+                  rw [had1] at ha1Ok
+                  exact ihSub a1 a2 ha1Ok x (h1a k x hkx hnotkk1 hnomatch1 a1 had1)
+          | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
+            rw [Accepts] at ha
+            rw [Accepts.eq_def]
+            dsimp only
+            intro kvs hkv
+            subst hkv
+            obtain ⟨h1s, _, _, _, h1obj⟩ := ha
+            obtain ⟨_, h1p, h1a, _, _, _, _⟩ := h1obj kvs rfl
+            dsimp only at h
+            simp only [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true] at h
+            rcases h with (hnoobj | ⟨hp2e, ha2n⟩) | ⟨hPats, hAdd⟩
+            · have := h1s.1; simp [JVal.kind, Kinds.allows] at this; rw [hnoobj] at this; cases this
+            · constructor
+              · intro _ _ _ _ _ hmem _; cases pats2 <;> simp at hp2e hmem
+              · intro _ _ _ _ _ _ hadd; cases add2 <;> simp at ha2n hadd
+            · constructor
+              · intro k x hkx rx2 s2 hmem2 hmatch2
+                rw [List.all_eq_true] at hPats
+                have hp2 := hPats (rx2, s2) hmem2
+                simp only [Bool.and_eq_true] at hp2
+                cases hlu : pr1.lookup k with
+                | some sp =>
+                  have hsp := mem_of_lookup_eq_some hlu
+                  rw [List.all_eq_true] at hp2
+                  have hk := hp2.2 (k, sp) hsp
+                  simp only [Bool.or_eq_true, Bool.not_eq_true'] at hk
+                  rcases hk with hnm | hsub
+                  · have hmb := (Regex.matchesB_iff rx2 k).2 hmatch2
+                    rw [hmb] at hnm; cases hnm
+                  · exact ihSub sp s2 hsub x (h1p k x hkx sp hlu)
+                | none =>
+                  cases had1 : a1 with
+                  | none =>
+                    rw [had1] at hp2
+                    exact ihSub Schema.top s2 hp2.1 x (accepts_top x)
+                  | some s1 =>
+                    rw [had1] at hp2
+                    exact ihSub s1 s2 hp2.1 x (h1a k x hkx hlu s1 had1)
+              · intro k x hkx hnotkk2 hnomatch2 a2 hadd2
+                rw [hadd2] at hAdd
+                simp only [Bool.and_eq_true] at hAdd
+                cases hlu : pr1.lookup k with
+                | some sp =>
+                  have hsp := mem_of_lookup_eq_some hlu
+                  rw [List.all_eq_true] at hAdd
+                  have hk := hAdd.2 (k, sp) hsp
+                  simp only [Bool.or_eq_true, List.any_eq_true] at hk
+                  rcases hk with (hkk2 | ⟨⟨rx2, s2⟩, hm2, hmb2⟩) | hsub
+                  · exact False.elim (hnotkk2 (List.contains_iff_mem.1 hkk2))
+                  · exact False.elim (hnomatch2 rx2 s2 hm2 ((Regex.matchesB_iff rx2 k).1 hmb2))
+                  · exact ihSub sp a2 hsub x (h1p k x hkx sp hlu)
+                | none =>
+                  cases had1 : a1 with
+                  | none =>
+                    rw [had1] at hAdd
+                    exact ihSub Schema.top a2 hAdd.1 x (accepts_top x)
+                  | some s1 =>
+                    rw [had1] at hAdd
+                    exact ihSub s1 a2 hAdd.1 x (h1a k x hkx hlu s1 had1)
     ⟨hEmpty, hDisj, hSub⟩
 
 /-- Soundness of `subsumes`: if `subsumes a b = true`, every value accepted by `a`

@@ -1,3 +1,5 @@
+import SchemaFits.Regex
+
 /-!
 # Core model
 
@@ -191,6 +193,8 @@ inductive Schema where
   | oneOf (xs : List Schema)
   | not (s : Schema)
   | cond (ifS : Schema) (thenS : Option Schema) (elseS : Option Schema)
+  | pattern (rx : Regex)
+  | patProps (pats : List (Regex × Schema)) (knownKeys : List String) (additional : Option Schema)
   deriving Repr
 
 /-- Convenience constructor for an atomic schema with default empty constraints. -/
@@ -321,6 +325,14 @@ def Accepts : Schema → JVal → Prop
   | .cond ifS thenS elseS, v =>
     (Accepts ifS v → ∀ t, (h : thenS = some t) → Accepts t v) ∧
     (¬ Accepts ifS v → ∀ e, (h : elseS = some e) → Accepts e v)
+  | .pattern rx, v =>
+    ∀ t, v = .str t → rx.Matches t.toList
+  | .patProps pats knownKeys add, v =>
+    ∀ kvs, v = .obj kvs →
+      (∀ k x, (k, x) ∈ kvs → ∀ rx s, (h : (rx, s) ∈ pats) → rx.Matches k.toList → Accepts s x) ∧
+      (∀ k x, (k, x) ∈ kvs → k ∉ knownKeys →
+        (∀ rx s, (rx, s) ∈ pats → ¬ rx.Matches k.toList) →
+        ∀ a, (h : add = some a) → Accepts a x)
 termination_by s _ => sizeOf s
 decreasing_by
   all_goals

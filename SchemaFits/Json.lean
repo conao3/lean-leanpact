@@ -332,6 +332,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
       let mut ifS : Option Schema := none
       let mut thenS : Option Schema := none
       let mut elseS : Option Schema := none
+      let mut patPropsList : List (Regex × Schema) := []
       let mut hasAtomConstraint : Bool := false
 
       for (k, v) in kvs.toList do
@@ -517,6 +518,24 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           thenS := some (← parseSchemaRec fuel' root visiting p v)
         | "else" =>
           elseS := some (← parseSchemaRec fuel' root visiting p v)
+        | "pattern" =>
+          match v with
+          | .str patStr =>
+            match Regex.parseEcma? patStr with
+            | some rx => extraConstraints := extraConstraints ++ [.pattern rx]
+            | none => unsupported s!"{p} (regex outside verified subset)"
+          | _ => throw s!"{p}: expected a string"
+        | "patternProperties" =>
+          match v with
+          | .obj ps =>
+            let mut out : List (Regex × Schema) := []
+            for (pk, pv) in ps.toList do
+              let sub ← parseSchemaRec fuel' root visiting s!"{p}/{escapeToken pk}" pv
+              match Regex.parseEcma? pk with
+              | some rx => out := out ++ [(rx, sub)]
+              | none => unsupported s!"{p}/{escapeToken pk} (regex outside verified subset)"
+            patPropsList := out
+          | _ => throw s!"{p}: expected an object"
         | other =>
           if !annotationKeywords.contains other && !other.startsWith "x-" then
             unsupported p
@@ -535,10 +554,15 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
         | none => none
         | some cs => some (cs, minContains.getD 1, maxContains)
 
+      let atomAdd : Option Schema :=
+        if patPropsList.isEmpty then add else none
+      if !patPropsList.isEmpty then
+        extraConstraints := extraConstraints ++ [.patProps patPropsList (props.map Prod.fst) add]
+
       let atomSchema : Schema :=
         .atom
           { types, lower, upper, minLength, maxLength, minItems, maxItems, enum := primEnum }
-          mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch
+          mult enumAny pref items uniq cont props req atomAdd minP maxP pnames depReq depSch
 
       let mut parts : List Schema := []
       if let some rs := refSchema then
