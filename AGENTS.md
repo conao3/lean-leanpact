@@ -11,6 +11,11 @@
   `scalarSub_sound`, and `scalarSub_complete`.
 - `SchemaFits/Subsume.lean` is the recursive syntactic subsumption test and
   `subsumes_sound`.
+- `SchemaFits/StructuralEq.lean` proves reflexivity for arbitrary schema trees.
+  `SchemaFits/Recursive.lean` certifies inclusion for a restricted grammar of
+  self-referential object schemas by induction over finite instances.
+- `SchemaFits/WitnessSearch.lean` searches regex derivatives and shrinks
+  candidate JSON values. Keep these proposals behind the `IsWitness` check.
 - `SchemaFits/Check.lean` is `check`, the untrusted counterexample generator,
   and the main theorems `check_compatible_sound` and
   `check_incompatible_sound`.
@@ -19,6 +24,14 @@
   (JSON Schema translation, printing, CLI outcome). Any keyword the translation
   does not understand must be reported as unsupported, never ignored, unless it
   has no validation effect in JSON Schema 2020-12.
+- `SchemaFits/Explain.lean` localizes failures for display only.
+  `SchemaFits/OpenApi.lean` and `SchemaFits/Yaml.lean` project API documents
+  onto the verified checker. Keep requests old-to-new and responses new-to-old.
+- `playground/` serves the real CLI on loopback. Run `nix develop -c make browser-test`
+  with Chromium installed to exercise its desktop and mobile flows.
+- `packaging/` and `action/` ship the native checker. `make distribution-test`
+  exercises a local archive, an offline npm install and mocked GitHub calls.
+  The manual release workflow defaults to a dry run.
 - `Main.lean` is the CLI; `Tests.lean` is the `lake test` driver;
   `scripts/check_cli.py` runs the CLI against `examples/` and cross-checks it
   with python-jsonschema.

@@ -1,0 +1,30 @@
+name: SchemaFits compatibility check
+description: Check old and new JSON Schema or OpenAPI files using a native release.
+inputs:
+  old:
+    description: Path to the old document inside the workspace
+    required: true
+  new:
+    description: Path to the new document inside the workspace
+    required: true
+  mode:
+    description: check (JSON Schema) or openapi (OpenAPI 3.1)
+    default: check
+  version:
+    description: Exact release version X.Y.Z (defaults to the action version)
+  sha256:
+    description: Optional independently pinned SHA-256 of the native release archive
+  comment:
+    description: Post or update a single comment on same-repository pull requests
+    default: 'false'
+  token:
+    description: Optional GitHub token with pull-requests write permission for commenting
+outputs:
+  result:
+    description: compatible, incompatible, unknown, or error
+runs:
+  using: node24
+  main: action/index.cjs
+branding:
+  icon: check-circle
+  color: blue

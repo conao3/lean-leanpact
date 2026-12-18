@@ -13,6 +13,9 @@
 
 <p align="center">
   <a href="#try-the-cli">Try the CLI</a> |
+  <a href="docs/playground.md">Playground</a> |
+  <a href="docs/openapi.md">OpenAPI</a> |
+  <a href="docs/distribution.md">GitHub Action &amp; packages</a> |
   <a href="#supported-subset">Supported subset</a> |
   <a href="#what-is-proved">What is proved</a> |
   <a href="#trust-boundary">Trust boundary</a> |
@@ -31,9 +34,20 @@ is every JSON instance accepted by `old` also accepted by `new`?
 * **unknown**: a schema uses a keyword outside the supported subset, or
   neither a proof nor a counterexample was found. SchemaFits never guesses.
 
-Both `compatible` and every returned counterexample are backed by theorems
-checked by the Lean kernel, with no `sorry`, no custom axioms and no
-`native_decide`.
+**Can adding an optional field break clients?** Suppose the old schema
+accepts any object. The new one adds an optional string called `nickname`.
+An existing client may already send `{"nickname":null}`. SchemaFits finds that
+request and points to `/properties/nickname/type`.
+
+[![Compare two editable schemas and inspect a breaking request](playground/preview.png)](docs/playground.md)
+
+Run `nix run github:conao3/lean-schemafits#playground` and open
+[the local playground](http://127.0.0.1:8765/). Try swapping the schemas.
+The browser calls the same native Lean checker as the CLI.
+
+Lean checks the soundness of the core verdicts and witnesses.
+See [what is proved](#what-is-proved) and [the trust boundary](#trust-boundary)
+for the distinction between the model and its input formats.
 
 ## Try the CLI
 
@@ -49,6 +63,7 @@ From a clone (`nix run . -- ...`), with the examples in [`examples/`](examples):
 $ nix run . -- check examples/age-17.json examples/age-18.json
 incompatible: the old schema accepts this instance but the new schema rejects it
 counterexample: {"age":17}
+reason: number is below the inclusive minimum (new #/properties/age/minimum, instance #/age); expected: 18; actual: 17
 $ echo $?
 1
 
@@ -60,14 +75,17 @@ $ echo $?
 $ nix run . -- check examples/user-v1.json examples/user-v2-required-email.json
 incompatible: the old schema accepts this instance but the new schema rejects it
 counterexample: {"id":1}
+reason: required property 'email' is missing (new #/required, instance #); expected: "email"; actual: ["id"]
 
 $ nix run . -- check examples/user-v1.json examples/user-v2-closed.json
 incompatible: the old schema accepts this instance but the new schema rejects it
 counterexample: {"extra":null,"id":1}
+reason: additional property 'extra' is not allowed (new #/additionalProperties, instance #/extra); expected: false; actual: null
 
 $ nix run . -- check examples/unevaluated.json examples/user-v1.json
 incompatible: the old schema accepts this instance but the new schema rejects it
 counterexample: {}
+reason: required property 'id' is missing (new #/required, instance #); expected: "id"; actual: []
 $ echo $?
 1
 
@@ -88,18 +106,56 @@ $ nix run . -- validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json
 $ nix run . -- check [--json] [--registry FILE] OLD.json NEW.json
 ```
 
+### Compare OpenAPI contracts
+
+```sh
+nix run . -- openapi examples/openapi/pets-old.yaml examples/openapi/pets-new.json
+```
+
+The example raises the minimum value of the `limit` query parameter on
+`POST /pets`. A client sending `0` would break. Requests must widen or stay
+the same. Responses must narrow or stay the same so existing clients can
+still read them. Use `--json` for findings by operation, direction and location.
+See [OpenAPI 3.1 support](docs/openapi.md) for the JSON and YAML subsets.
+
+### Check a pull request
+
+The [GitHub Action](docs/distribution.md#check-pull-requests) compares two
+workspace files, writes the result to the job summary and can update one
+comment on a same-repository pull request. It needs a published native
+release. Until then, CI can invoke the CLI directly with Nix.
+
 ### Output for CI
 
 `--json` prints exactly one JSON object on stdout:
 
 ```console
-$ nix run . -- check --json examples/age-17.json examples/age-18.json
-{"counterexample":{"age":17},"message":"the old schema accepts this instance but the new schema rejects it","result":"incompatible"}
-$ nix run . -- check --json examples/unevaluated.json examples/user-v1.json
-{"counterexample":{},"message":"the old schema accepts this instance but the new schema rejects it","result":"incompatible"}
-$ nix run . -- check --json examples/unsupported-regex.json examples/user-v1.json
-{"message":"a schema uses keywords outside the supported subset","result":"unknown","unsupported":{"new":[],"old":["#/properties/email/pattern (regex outside verified subset)"]}}
+$ nix run . -- check --json examples/age-17.json examples/age-18.json | jq .
+{
+  "counterexample": {
+    "age": 17
+  },
+  "diagnostic": {
+    "actual": 17,
+    "expected": 18,
+    "instancePointer": "/age",
+    "keyword": "minimum",
+    "newAccepted": false,
+    "oldAccepted": true,
+    "precise": true,
+    "reason": "number is below the inclusive minimum",
+    "schemaPointer": "/properties/age/minimum"
+  },
+  "message": "the old schema accepts this instance but the new schema rejects it",
+  "result": "incompatible"
+}
 ```
+
+For a breaking request, `diagnostic.schemaPointer` addresses the new schema
+and `instancePointer` addresses the witness. Both use RFC 6901, where the
+empty string denotes the root. When `precise` is false, these pointers are
+null. Explanations never decide a verdict. For `unknown`, inspect `reasonCode`
+and, when present, the `unsupported.old` and `unsupported.new` lists.
 
 | Exit | JSON `result`  | `check OLD NEW` meaning                                                 | `validate SCHEMA INSTANCE` meaning                                      |
 | ---- | -------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
@@ -148,14 +204,22 @@ semantics it cannot prove. The following always return `unknown` (exit 2):
   document or explicit `--registry` (standalone default has an empty registry
   and never fetches over the network), unresolved or ambiguous `$anchor` /
   `$dynamicAnchor`, nonproductive cyclic `$ref`/`$dynamicRef`, productive
-  recursive `$ref`/`$dynamicRef` when the source schema is non-finite (bounded
-  unfolding is never used to claim general inclusion), `$ref` crossing into a
+  recursion outside the supported cases below, `$ref` crossing into a
   nested `$id` resource boundary, `$id` with a URI fragment, decimal exponents
   (positive or negative, such as `1e10001` or `1e-10001`) above
   `maxDecimalExponent = 10000` (detected before `Rat` conversion and reported as
   `unknown`, not malformed input), nesting depth above `maxSchemaDepth = 64` /
   `maxDepth = 512`, or total schema/ref node expansion above
   `maxSchemaNodes = 4096` (guarding shared-`$ref` DAGs).
+* **Recursive documents** can be checked directly at a known instance depth.
+  For general sources, the CLI also recognizes identical supported documents
+  with guarded recursion and certain object schemas whose children reference
+  the root with `{"$ref":"#"}`. For the latter,
+  [`Recursive.parsedIncludes_sound`](SchemaFits/Recursive.lean) proves
+  inclusion by induction when both trees have the same recursive fields and
+  local constraints widen. A finite search can suggest a concrete breaking
+  instance, which must pass validation at its actual depth. Bounded unfolding
+  never establishes general inclusion.
 * **Incomplete structural subsumption**: the flat scalar decision procedure is
   proved complete (`scalarSub_complete`) under its `hstrEnum` premise (when
   `a.enum = none`, `a` accepts non-empty strings, and `b.enum = some _`, the
@@ -220,10 +284,20 @@ theorem check_incompatible_uniqueKeys {old new : Schema} {w : JVal}
     (h : check old new = .incompatible w) : w.uniqueKeys = true
 ```
 
-The counterexample search is a heuristic and is not trusted: every candidate is
-re-checked with the proved validator (`validate`) and `JVal.uniqueKeys` before
-it is returned, and the CLI additionally round-trip verifies serialized JSON
-witnesses.
+The checker proves structural identity even for overlapping `oneOf` branches.
+It can also cover an integer interval with several `anyOf` branches, split
+nullable scalar types, and tighten integer bounds using `multipleOf`.
+For regexes, [a bounded derivative search](SchemaFits/RegexInclusion.lean)
+checks a finite set of pairs of residual expressions. The certificate covers
+every character interval and the empty string. Running out of search budget
+provides no proof.
+
+The search tries boundary values, conditional properties and regular
+expression derivatives. It shrinks a breaking instance by deleting fields,
+array elements and characters and reducing numeric magnitudes. This bounded
+search does not guarantee a global minimum. `check_incompatible_isWitness`
+ensures the final witness passes the validator in both directions and has
+unique object keys. The CLI serializes and parses the JSON and checks it again.
 
 ### Lean library migration note (`FlatSchema` shim)
 
@@ -265,7 +339,12 @@ and are tested instead of proved:
   silently.
 * **Printing and round-trip verification** of counterexamples back to finite
   JSON decimals ([`SchemaFits/Cli.lean`](SchemaFits/Cli.lean)).
-* **The CLI** (argument handling, files, exit codes).
+* Recognizing identical guarded recursive documents, parsing the positive
+  tree grammar, localizing diagnostics, and translating OpenAPI JSON/YAML
+  into schema comparisons. Lean proves the inclusion direction for each
+  parsed request and response via `apiRequestCompatible` and
+  `apiResponseCompatible`. HTTP routing and serialization are outside the model.
+* **The CLI** (argument handling, files, exit codes), browser and CI adapters.
 
 To cover this boundary, [`scripts/check_cli.py`](scripts/check_cli.py) runs
 the built CLI and cross-checks it with an independent validator,
@@ -281,11 +360,14 @@ official Draft 2020-12 cases from
 [JSON-Schema-Test-Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite)
 (revision `b529d5fbf5e2`, vendored in `tests/official-suite/` with each group's
 pinned `externalSchemas` passed via offline `--registry`) in both subsumption
-mode (`schemafits check`) and direct translator+validator mode
+mode (`schemafits check` with each test instance as a singleton `const` source) and direct translator+validator mode
 (`schemafits validate`), enforcing exact suite size, counterexample validity,
 and zero `check` vs `validate` mismatches: **1,190 / 1,190** decisive passes,
 **0** `unknown_unsupported`, **0** `unknown_subsumption`, and **0** wrong
 answers or errors in both modes.
+[`scripts/check_changes.py`](scripts/check_changes.py) separately checks 29
+directional comparisons, including changes to open and closed objects,
+recursive fields, conditionals, numeric bounds and regular expressions.
 [`Tests.lean`](Tests.lean) adds 151 parser, semantics, and verdict cases,
 including boundary, ECMA-262 regex, Unicode `\p{Letter}`, `$id`/`$ref`/`$anchor`/
 `$dynamicRef`/`$dynamicAnchor`, productive vs nonproductive recursion,
@@ -302,7 +384,9 @@ every request that fitted the old schema still fits the new one.
 ```sh
 nix develop -c make check   # format, lake build --wfail, tests, CLI cross-check, audit
 nix develop -c make audit   # leankeel and #print axioms snapshot only
-nix build                   # build the CLI
+nix develop -c make browser-test   # requires Chromium on PATH
+nix develop -c make distribution-test   # native archive, Action and offline npm install
+nix build . .#playground    # build the CLI and browser launcher
 ```
 
 The library has no dependencies beyond Lean core. See [AGENTS.md](AGENTS.md)

@@ -1,0 +1,27 @@
+{
+  "name": "@conao3/schemafits",
+  "version": "0.1.0",
+  "description": "Native CLI for JSON Schema and OpenAPI compatibility checks",
+  "license": "Apache-2.0",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/conao3/lean-schemafits.git",
+    "directory": "packaging/npm"
+  },
+  "bin": {
+    "schemafits": "bin/schemafits.cjs"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "files": [
+    "bin/",
+    "lib/",
+    "checksums.json",
+    "README.md",
+    "LICENSE"
+  ],
+  "publishConfig": {
+    "access": "public"
+  }
+}

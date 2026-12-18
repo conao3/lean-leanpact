@@ -1,0 +1,94 @@
+'use strict';
+const fs = require('node:fs');
+const path = require('node:path');
+const {spawnSync} = require('node:child_process');
+const {obtain} = require('../packaging/npm/lib/native.cjs');
+const {version: defaultVersion} = require('../packaging/npm/package.json');
+const marker='<!-- schemafits:compatibility:v1 -->';
+const statuses=['compatible','incompatible','unknown','error'];
+function workspaceFile(workspace, value) {
+  if (!value || path.isAbsolute(value)) throw Error('Use workspace-relative document paths');
+  const root=fs.realpathSync(workspace), file=fs.realpathSync(path.join(root,value));
+  const rel=path.relative(root,file);
+  if (!rel || rel==='..' || rel.startsWith('..'+path.sep) || path.isAbsolute(rel)) throw Error('Input is outside the workspace');
+  const st=fs.statSync(file);
+  if (!st.isFile() || st.size>16*1024*1024) throw Error('Expected a regular document of at most 16 MiB');
+  return file;
+}
+function check(binary, mode, oldFile, newFile) {
+  if (!['check','openapi'].includes(mode)) throw Error('mode must be check or openapi');
+  const env=Object.fromEntries(['SystemRoot','WINDIR','LANG','LC_ALL','TMPDIR','TEMP','TMP'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
+  const r=spawnSync(binary,[mode,'--json',oldFile,newFile],{encoding:'utf8',timeout:90000,maxBuffer:2*1024*1024,env,shell:false});
+  if (r.error || r.signal) throw Error('Native checker failed or exceeded its resource limit');
+  const obj=JSON.parse(r.stdout);
+  if (!statuses.includes(obj.result) || obj.result!==statuses[r.status]) throw Error('Unexpected checker output or exit code');
+  return {obj,raw:r.stdout.trim(),code:r.status};
+}
+function render(result) {
+  // Indented code cannot close a fence, form a mention, or inject an HTML tag.
+  const {obj} = result;
+  const lines = [];
+  if (obj.diagnostic) {
+    lines.push(obj.diagnostic.reason);
+    if (obj.diagnostic.precise) {
+      lines.push('New schema  #' + obj.diagnostic.schemaPointer);
+      lines.push('Instance    #' + obj.diagnostic.instancePointer);
+    }
+  } else if (Array.isArray(obj.findings) && obj.findings.length) {
+    for (const f of obj.findings.slice(0, 8)) {
+      lines.push(f.operation + '  ' + f.direction + '  ' + f.location + '  ' + f.message);
+    }
+    if (obj.findings.length > 8) lines.push('More findings in the JSON report.');
+  } else if (obj.message) {
+    lines.push(obj.message);
+  }
+  const detail = lines.join('\n').slice(0, 1600).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g,' ');
+  const context = detail ? detail.split('\n').map(line=>'    '+line).join('\n')+'\n\n' : '';
+  const snippet=result.raw.slice(0,9000).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,' ').replace(/\r/g,'');
+  return '### SchemaFits: '+result.obj.result+'\n\n'+context+snippet.split('\n').map(s=>'    '+s).join('\n')+
+    (result.raw.length>9000?'\n\n(Output truncated.)':'')+'\n';
+}
+function prNumber(event, repo) {
+  return event.pull_request?.head?.repo?.full_name===repo && event.pull_request?.base?.repo?.full_name===repo &&
+    Number.isSafeInteger(event.number) && event.number>0 ? event.number : null;
+}
+async function comment(event, repo, token, body) {
+  const number=prNumber(event,repo);
+  if (!number || !token || !/^[\w.-]+\/[\w.-]+$/.test(repo)) return;
+  const endpoint='https://api.github.com/repos/'+repo;
+  const headers={authorization:'Bearer '+token,accept:'application/vnd.github+json','content-type':'application/json'};
+  async function api(route,method='GET',data) {
+    const r=await fetch(endpoint+route,{method,headers,redirect:'error',signal:AbortSignal.timeout(20000),body:data?JSON.stringify(data):undefined});
+    if (!r.ok) throw Error('GitHub API returned HTTP '+r.status);
+    return r.json();
+  }
+  const collection='/issues/'+number+'/comments';
+  for(let page=1;page<=20;page++) {
+    const comments=await api(collection+'?per_page=100&page='+page);
+    const previous=comments.find(c=>c.user?.id===41898282 && c.user?.login==='github-actions[bot]' && typeof c.body==='string' && c.body.startsWith(marker+'\n') && Number.isSafeInteger(c.id));
+    if (previous) {await api('/issues/comments/'+previous.id,'PATCH',{body:marker+'\n'+body});return;}
+    if (comments.length<100) {await api(collection,'POST',{body:marker+'\n'+body});return;}
+  }
+  console.log('Comment history exceeds scan limit; no comment written.');
+}
+async function main() {
+  const input=k=>process.env['INPUT_'+k.toUpperCase()] || '';
+  const mode=input('mode')||'check';
+  if (!['check','openapi'].includes(mode)) throw Error('Unsupported mode');
+  const oldFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('old')), newFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('new'));
+  const {dir,binary}=await obtain(input('version')||defaultVersion,{sha:input('sha256'),remoteSums:true,tmp:process.env.RUNNER_TEMP});
+  let result;
+  try {result=check(binary,mode,oldFile,newFile);} finally {fs.rmSync(dir,{recursive:true,force:true});}
+  const body=render(result);
+  if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,body);
+  if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT,'result='+result.obj.result+'\n');
+  // Only constant, allowlisted text enters runner workflow commands.
+  console.log((result.code?'::error':'::notice')+' title=SchemaFits::Comparison is '+result.obj.result+'. See the job summary for details.');
+  if (input('comment')==='true' && process.env.GITHUB_EVENT_NAME==='pull_request' && input('token')) {
+    try {await comment(JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')),process.env.GITHUB_REPOSITORY,input('token'),body);}
+    catch {console.log('Optional PR comment was not written; see the job summary.');}
+  }
+  process.exitCode=result.code;
+}
+if (require.main===module) main().catch(()=>{console.error('::error title=SchemaFits::Unable to execute the comparison. Check the release version, platform, input paths and permissions.');process.exitCode=3;});
+module.exports={check,render,workspaceFile,prNumber,comment};

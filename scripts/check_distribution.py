@@ -1,0 +1,94 @@
+#!/usr/bin/env python3
+"""Offline distribution smoke tests. Pass the path to a real compiled SchemaFits."""
+import hashlib
+import importlib.util
+import json
+import os
+from pathlib import Path
+import platform
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.dont_write_bytecode = True
+spec = importlib.util.spec_from_file_location('release', ROOT / 'packaging/release.py')
+release = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(release)
+
+def main(binary):
+    binary = Path(binary).resolve(strict=True)
+    target = {('Linux','x86_64'):'linux-x64', ('Darwin','arm64'):'macos-arm64',
+              ('Windows','amd64'):'windows-x64',('Windows','x86_64'):'windows-x64'}[(platform.system(),platform.machine().lower())]
+    npm = 'npm.cmd' if os.name == 'nt' else 'npm'
+    ver = release.versions()
+    assert subprocess.check_output([binary,'--version'], text=True).strip() == 'schemafits '+ver
+    with tempfile.TemporaryDirectory() as work:
+        t=Path(work); sub=t/'version-fixture'
+        for name in release.VERSION_FILES:
+            out=sub/name; out.parent.mkdir(parents=True, exist_ok=True); shutil.copy(ROOT/name,out)
+        old=release.versions(sub)
+        assert release.bump('patch',sub) == old.rsplit('.',1)[0]+'.'+str(1+int(old.rsplit('.',1)[1]))
+        print('OK: version-only patch and metadata agreement', flush=True)
+        archive=release.archive(target,binary,t,ver)
+        release.smoke(ver,target,t,tmp=t)
+        with archive.open('rb') as fh: digest = hashlib.file_digest(fh,'sha256').hexdigest()
+        subprocess.run(['node',ROOT/'packaging/test-action.cjs',binary,ROOT,t,ver,archive,digest],check=True)
+        pkg=t/'npm'; shutil.copytree(ROOT/'packaging/npm',pkg); shutil.copy(ROOT/'LICENSE',pkg/'LICENSE')
+        (pkg/'checksums.json').write_text(json.dumps({archive.name:digest}))
+        env=dict(os.environ, npm_config_cache=str(t/'npm-cache'), npm_config_offline='true',
+                 npm_config_update_notifier='false', npm_config_audit='false',npm_config_fund='false')
+        pack=json.loads(subprocess.check_output([npm,'pack','--ignore-scripts','--json','--pack-destination',t],cwd=pkg,env=env))
+        tarball=t/pack[0]['filename']
+        with tarfile.open(tarball) as tf:
+            assert {x.name for x in tf} == {'package/'+x for x in ['package.json','README.md','LICENSE','checksums.json','lib/native.cjs','bin/schemafits.cjs']}
+        installed=t/'installed'; installed.mkdir()
+        subprocess.run([npm,'install','--offline','--ignore-scripts','--no-save',tarball],cwd=installed,env=env,check=True)
+        # Stub only HTTPS transport, never the binary or its comparison result.
+        bootstrap=t/'transport.cjs'
+        bootstrap.write_text("const fs=require('node:fs');const {Readable}=require('node:stream');global.fetch=async u=>{if(String(u)!==process.env.EXPECT_URL)throw Error('Unexpected download');return new Response(Readable.toWeb(fs.createReadStream(process.env.ARCHIVE)));};")
+        launch=installed/'node_modules/@conao3/schemafits/bin/schemafits.cjs'
+        cache=t/'cache'
+        node_env=dict(env,XDG_CACHE_HOME=str(cache),ARCHIVE=str(archive),
+                      EXPECT_URL='https://github.com/conao3/lean-schemafits/releases/download/v'+ver+'/'+archive.name)
+        out=subprocess.check_output(['node','--require',bootstrap,launch,'--version'],env=node_env,text=True)
+        assert out.strip() == 'schemafits '+ver
+        # No transport on a second run; cached real native binary must preserve exit status and witness.
+        r=subprocess.run(['node',launch,'check','--json',ROOT/'examples/age-17.json',ROOT/'examples/age-18.json'],
+                         env=node_env,stdout=subprocess.PIPE)
+        assert r.returncode == 1 and json.loads(r.stdout)['counterexample']=={'age':17}
+        action_env=dict(node_env, INPUT_MODE='check', INPUT_VERSION=ver, INPUT_SHA256=digest,
+                        INPUT_OLD='examples/age-17.json', INPUT_NEW='examples/age-18.json',
+                        INPUT_COMMENT='false', INPUT_TOKEN='', GITHUB_EVENT_NAME='pull_request',
+                        GITHUB_WORKSPACE=str(ROOT), RUNNER_TEMP=str(t),
+                        GITHUB_STEP_SUMMARY=str(t/'summary'), GITHUB_OUTPUT=str(t/'output'))
+        a = subprocess.run(['node','--require',bootstrap,ROOT/'action/index.cjs'],env=action_env,
+                           capture_output=True,text=True)
+        assert a.returncode==1 and '::error title=SchemaFits::' in a.stdout, (a.stdout, a.stderr)
+        assert (t/'output').read_text().strip()=='result=incompatible'
+        assert '"counterexample"' in (t/'summary').read_text() and '"age":17' in (t/'summary').read_text()
+        print('OK: release archive, npm pack + offline install, checked download, cache, real witness and action entrypoint')
+        # Exercise manifest and formula assembly with clearly synthetic foreign-target fixtures.
+        for platform_target in release.TARGETS:
+            if platform_target!=target:
+                (t/release.name(ver,platform_target)).write_bytes(('synthetic package assembly fixture: '+platform_target).encode())
+        stage=t/'release-staging'; stage.mkdir()
+        before = os.environ.copy()
+        try:
+            os.environ.update(env)
+            release.prepare(ver,t,stage)
+        finally:
+            os.environ.clear()
+            os.environ.update(before)
+        formula=(t/'schemafits.rb').read_text()
+        assert '@VERSION@' not in formula and '@linux-x64@' not in formula and '@macos-arm64@' not in formula
+        manifest=json.loads((stage/'npm'/'checksums.json').read_text())
+        assert len(manifest)==3 and manifest[archive.name]==digest
+        lines=(t/'SHA256SUMS').read_text().splitlines()
+        assert len(lines)==3 and all(line==manifest[n]+'  '+n for line,n in zip(lines,sorted(manifest)))
+        print('OK: checksum manifest, populated Homebrew formula, staged npm packaging (foreign artifacts are fixtures)')
+
+if __name__=='__main__':
+    main(sys.argv[1])

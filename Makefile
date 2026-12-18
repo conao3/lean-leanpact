@@ -21,6 +21,10 @@ cli-test: build
 	python3 -I scripts/check_openapi.py $(BIN)
 	python3 -I scripts/check_playground.py $(BIN)
 
+.PHONY: distribution-test
+distribution-test: build
+	python3 -I scripts/check_distribution.py $(BIN)
+
 .PHONY: browser-test
 browser-test: build
 	node playground/test-browser.mjs $(BIN)
@@ -66,4 +70,4 @@ format:
 format-check:
 	treefmt --ci
 
-check: format-check build test cli-test suite-test audit
+check: format-check build test cli-test suite-test audit distribution-test
