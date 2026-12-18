@@ -73,8 +73,18 @@ def runCheck (oldText newText : String) : Outcome :=
       | .incompatible w =>
         match JsonFront.ofJVal w with
         | some j =>
-          { status := .incompatible, counterexample := some j,
-            message := "the old schema accepts this instance but the new schema rejects it" }
+          -- Re-verify the witness after JSON serialization and re-parsing.
+          match Json.parse j.compress >>= JsonFront.toJVal maxDepth with
+          | .ok w' =>
+            if IsWitness old new w' then
+              { status := .incompatible, counterexample := some j,
+                message := "the old schema accepts this instance but the new schema rejects it" }
+            else
+              { status := .unknown,
+                message := "a counterexample failed round-trip serialization verification" }
+          | .error _ =>
+            { status := .unknown,
+              message := "a counterexample could not be re-parsed after serialization" }
         | none =>
           { status := .unknown, message := "a counterexample was found but cannot be printed" }
       | .unknown =>

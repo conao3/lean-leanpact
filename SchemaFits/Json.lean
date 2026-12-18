@@ -19,16 +19,42 @@ open Lean
 
 namespace SchemaFits.JsonFront
 
-/-- The exact value of a JSON number. -/
+/-- Maximum decimal exponent allowed when converting between JSON numbers and `Rat`
+to prevent out-of-memory blowups on extreme exponents. -/
+def maxDecimalExponent : Nat := 10000
+
+/-- Strip all factors of `p` from `n`, returning `(count, remainder)`. -/
+def stripFactor (p : Nat) (n : Nat) : Nat × Nat :=
+  let rec go (fuel : Nat) (acc : Nat) (cur : Nat) : Nat × Nat :=
+    match fuel with
+    | 0 => (acc, cur)
+    | fuel' + 1 =>
+      if p > 1 && cur > 0 && cur % p == 0 then go fuel' (acc + 1) (cur / p)
+      else (acc, cur)
+  go (Nat.log2 n + 1) 0 n
+
+/-- The exact value of a JSON number. Returns `none` if the exponent exceeds
+`maxDecimalExponent` (to guard against resource exhaustion). -/
+def ratOfJsonNumber? (n : JsonNumber) : Option Rat :=
+  if n.exponent > maxDecimalExponent then none
+  else some ((n.mantissa : Rat) / ((10 ^ n.exponent : Nat) : Rat))
+
+/-- The exact value of a JSON number (for bounded exponents). -/
 def ratOfJsonNumber (n : JsonNumber) : Rat :=
   (n.mantissa : Rat) / ((10 ^ n.exponent : Nat) : Rat)
 
-/-- A JSON number for a rational, if it has a finite decimal expansion. -/
+/-- A JSON number for a rational, if it has a finite decimal expansion within
+`maxDecimalExponent`. -/
 def jsonNumberOfRat (q : Rat) : Option JsonNumber :=
-  (List.range 400).findSome? fun e =>
-    if (10 ^ e) % q.den = 0 then
-      some { mantissa := q.num * ((10 ^ e / q.den : Nat) : Int), exponent := e }
-    else none
+  let (c2, r1) := stripFactor 2 q.den
+  let (c5, r2) := stripFactor 5 r1
+  if r2 != 1 then none
+  else
+    let e := max c2 c5
+    if e > maxDecimalExponent then none
+    else
+      let scale := 10 ^ e
+      some { mantissa := q.num * ((scale / q.den : Nat) : Int), exponent := e }
 
 /-- Convert parsed JSON into the model. `fuel` bounds the nesting depth. -/
 def toJVal : Nat → Json → Except String JVal
@@ -37,7 +63,10 @@ def toJVal : Nat → Json → Except String JVal
     match j with
     | .null => pure .null
     | .bool b => pure (.bool b)
-    | .num n => pure (.num (ratOfJsonNumber n))
+    | .num n =>
+      match ratOfJsonNumber? n with
+      | some q => pure (.num q)
+      | none => throw s!"JSON number exponent {n.exponent} exceeds limit {maxDecimalExponent}"
     | .str s => pure (.str s)
     | .arr xs => JVal.arr <$> xs.toList.mapM (toJVal fuel)
     | .obj kvs => JVal.obj <$> kvs.toList.mapM (fun p => do pure (p.1, ← toJVal fuel p.2))

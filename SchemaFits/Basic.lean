@@ -37,6 +37,29 @@ def Prim.toJVal : Prim → JVal
   | .num q => .num q
   | .str s => .str s
 
+/-- Whether a list of keys has no duplicates. -/
+def noDupKeys : List String → Bool
+  | [] => true
+  | k :: ks => !ks.contains k && noDupKeys ks
+
+mutual
+  /-- Whether every object inside a JSON value has unique keys. -/
+  def JVal.uniqueKeys : JVal → Bool
+    | .arr xs => JVal.uniqueKeysList xs
+    | .obj kvs => noDupKeys (kvs.map Prod.fst) && JVal.uniqueKeysMembers kvs
+    | _ => true
+
+  /-- Helper for `JVal.uniqueKeys` on arrays. -/
+  def JVal.uniqueKeysList : List JVal → Bool
+    | [] => true
+    | x :: xs => x.uniqueKeys && JVal.uniqueKeysList xs
+
+  /-- Helper for `JVal.uniqueKeys` on object members. -/
+  def JVal.uniqueKeysMembers : List (String × JVal) → Bool
+    | [] => true
+    | (_, x) :: xs => x.uniqueKeys && JVal.uniqueKeysMembers xs
+end
+
 /-- The JSON Schema instance kind of a value. `int` is a number with a zero
 fractional part (JSON Schema 2020-12 `integer`); `frac` is any other number. -/
 inductive Kind where
