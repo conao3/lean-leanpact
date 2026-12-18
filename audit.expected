@@ -125,6 +125,7 @@
 'SchemaFits.minimalWitnessB_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.apiRequestWitness' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.apiResponseWitness' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SchemaFits.apiResponseSelector_priority' depends on axioms: [propext, Quot.sound]
 'SchemaFits.apiResponseCases_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.scalarSub_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.stringEnumSub_iff' depends on axioms: [propext, Classical.choice, Quot.sound]

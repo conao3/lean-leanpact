@@ -42,6 +42,16 @@ def apiResponseSelector (selectors : List String) (code : Nat) : Option String :
   else if selectors.contains family then some family
   else if selectors.contains "default" then some "default" else none
 
+/-- Select the first declared key in exact, class, default order, regardless
+of the order of the response definitions in the API document. -/
+theorem apiResponseSelector_priority (selectors : List String) (code : Nat) :
+    apiResponseSelector selectors code =
+      [toString code, toString (code / 100) ++ "XX", "default"].find? selectors.contains := by
+  simp [apiResponseSelector, List.find?_cons]
+  split <;> simp_all
+  split <;> simp_all
+  split <;> simp_all
+
 /-- Compare each effective combination of declared response contracts once.
 The first coordinate belongs to the new server. An absent second coordinate
 means that the old client contract has no response for that status. -/

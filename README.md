@@ -49,6 +49,18 @@ Lean checks the soundness of the core verdicts and witnesses.
 See [what is proved](#what-is-proved) and [the trust boundary](#trust-boundary)
 for the distinction between the model and its input formats.
 
+## Use the Lean library
+
+Add the dependency to `lakefile.toml` with Lean 4.35.0, run `lake update`,
+then use `import SchemaFits`.
+
+```toml
+[[require]]
+name = "schemafits"
+git = "https://github.com/conao3/lean-schemafits"
+rev = "v0.1.1"
+```
+
 ## Try the CLI
 
 With Nix:
@@ -152,7 +164,7 @@ breaks when migrating a required body that accepts `null` to a plain string.
 The [GitHub Action](docs/distribution.md#check-pull-requests) compares two
 workspace files, writes the result to the job summary and can update one
 comment on a same-repository pull request. It needs a published native
-release. Until then, CI can invoke the CLI directly with Nix.
+release. Choose a version from [GitHub Releases](https://github.com/conao3/lean-schemafits/releases).
 
 ### Output for CI
 
@@ -380,7 +392,7 @@ theorem age_17_to_18 :
 theorem age_18_to_17_compatible : Compatible (ageSchema 18) (ageSchema 17)
 ```
 
-`make audit` checks that every theorem is listed in [`Audit.lean`](Audit.lean),
+`make audit-axioms` checks that every theorem is listed in [`Audit.lean`](Audit.lean),
 that `#print axioms` reports only `propext`, `Classical.choice` and
 `Quot.sound` (snapshot in [`audit.expected`](audit.expected)), and runs
 [leankeel](https://github.com/conao3/rust-leankeel) to reject `sorry`, custom
@@ -451,7 +463,8 @@ every request that fitted the old schema still fits the new one.
 
 ```sh
 nix develop -c make check   # format, lake build --wfail, tests, CLI cross-check, audit
-nix develop -c make audit   # leankeel and #print axioms snapshot only
+nix develop -c make audit-axioms   # leankeel and the axiom snapshot
+nix develop -c make audit   # run mutation tests in a separate Lake package
 nix develop -c make browser-test   # requires Chromium on PATH
 nix develop -c make distribution-test   # native archive, Action and offline npm install
 nix build . .#playground    # build the CLI and browser launcher

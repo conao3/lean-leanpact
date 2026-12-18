@@ -129,6 +129,7 @@ import SchemaFits
 #print axioms SchemaFits.minimalWitnessB_iff
 #print axioms SchemaFits.apiRequestWitness
 #print axioms SchemaFits.apiResponseWitness
+#print axioms SchemaFits.apiResponseSelector_priority
 #print axioms SchemaFits.apiResponseCases_iff
 #print axioms SchemaFits.scalarSub_iff
 #print axioms SchemaFits.stringEnumSub_iff

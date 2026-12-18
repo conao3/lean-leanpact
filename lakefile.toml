@@ -1,7 +1,13 @@
 name = "schemafits"
 version = "0.1.0"
+description = "JSON Schema and OpenAPI compatibility checks with Lean proofs and counterexamples"
+keywords = ["json-schema", "openapi", "compatibility", "verification"]
+license = "Apache-2.0"
+licenseFiles = ["LICENSE"]
+readmeFile = "README.md"
+homepage = "https://github.com/conao3/lean-schemafits"
 defaultTargets = ["SchemaFits", "schemafits"]
-testDriver = "tests"
+testDriver = "schemafits_test"
 
 [[lean_lib]]
 name = "SchemaFits"
@@ -11,5 +17,5 @@ name = "schemafits"
 root = "Main"
 
 [[lean_exe]]
-name = "tests"
+name = "schemafits_test"
 root = "Tests"

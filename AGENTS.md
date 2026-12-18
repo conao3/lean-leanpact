@@ -50,3 +50,22 @@ Rules:
 - Use `nix develop -c make check` for the full check and `nix fmt` for the
   flake. `nix build` checks the distributable CLI.
 - Code, comments and documentation are in English.
+
+## Proof checks
+
+- The Lean library has no external Lake dependencies. Use the toolchain in
+  `lean-toolchain` for both packages. `lake test` runs `schemafits_test`.
+- `make check` runs `make audit-axioms` on the normal build. This checks
+  leankeel's six deny rules and the public theorem snapshot. Include every
+  new public theorem in `Audit.lean`.
+- Run `nix develop -c make audit` separately after changes to the logic.
+  The pinned leanassay dependency lives only in `audit/`. The audit checks
+  optional lower and upper lengths against `LenOk` and OpenAPI response
+  dispatch against the first declared key in exact, class, default order.
+  These two functions affect multiple JSON keywords and the selection of
+  contracts for comparison. A mutation run samples implementations, so its
+  verdicts do not establish correctness of the entire checker.
+- Axioms and theorems about recursive schema languages are checked by Lean.
+  The full inclusion relation quantifies over arbitrary JSON values and
+  cannot be evaluated as a Boolean mutation oracle. Keep the CLI differential
+  tests and the official suite for input conversion, the parsers, and output.

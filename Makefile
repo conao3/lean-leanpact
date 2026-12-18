@@ -3,7 +3,7 @@
 BIN := .lake/build/bin/schemafits
 LEAN_SOURCES := SchemaFits.lean SchemaFits Main.lean Tests.lean Audit.lean
 
-.PHONY: build test cli-test suite-test check-source audit audit-update format format-check check
+.PHONY: build test cli-test suite-test check-source keel audit-axioms audit audit-update format format-check check
 
 build:
 	lake build --wfail
@@ -54,8 +54,10 @@ check-source:
 	fi
 
 # Check sources with leankeel and compare `#print axioms` with audit.expected.
-audit: check-source build
+keel: build
 	leankeel --output text source check-source --config leankeel.toml --paths $(LEAN_SOURCES)
+
+audit-axioms: check-source keel
 	@set -eu; \
 	output=$$(mktemp ./audit.out.XXXXXX); \
 	trap 'rm -f "$$output"' EXIT; \
@@ -74,4 +76,8 @@ format:
 format-check:
 	treefmt --ci
 
-check: format-check build test cli-test suite-test audit distribution-test
+check: format-check audit-axioms test cli-test suite-test distribution-test
+
+# Mutation testing is a separate, opt-in dependency graph.
+audit:
+	lake -d audit build --wfail

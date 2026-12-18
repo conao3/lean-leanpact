@@ -1,8 +1,8 @@
 # Distribution
 
 Native binaries, npm downloads, and the Action all run the same Lean checker.
-These channels become usable **after** a maintainer creates the corresponding
-release. This source change does not publish a release or register any tokens.
+Download the CLI or npm tarball from [GitHub Releases](https://github.com/conao3/lean-schemafits/releases).
+The npm registry is a separate, optional channel.
 
 ## Check pull requests
 
@@ -71,8 +71,8 @@ during a local compatibility check.
 
 ## CLI installation
 
-- npm: `npx --yes @conao3/schemafits@X.Y.Z --version`. Pin an exact published
-  version. No install scripts; first run downloads a native artifact. Node 22+
+- npm: download the tarball and SHA256SUMS from the same release, verify the digest,
+  then run `npm install ./conao3-schemafits-X.Y.Z.tgz` and `npx schemafits --version`. No install scripts; first run downloads a native artifact. Node 22+
   and system tar required. The npm tarball embeds per-platform checksums.
 - Native: fetch the archive and SHA256SUMS from release vX.Y.Z. Verify against
   a trusted digest or the release SHA256SUMS, unpack and run `schemafits`
@@ -95,14 +95,15 @@ then validates SHA256SUMS, npm packing and the Homebrew formula. The archives
 have stable paths, permissions and timestamps; this is not a claim of
 bit-identical compiler output across different runner images or toolchains.
 
-For a real release, first confirm the npm package name and register the
+For a GitHub release, clear `dry_run`. Keep `publish_npm` off unless the
+package is ready for the registry. Before enabling it, register the
 repository's release.yml as an npm Trusted Publisher through the maintainer's
 account if necessary. First publication may need operator bootstrapping.
 The tag job runs no packaged/project code: it verifies candidate ancestry,
 branch tip, file set, file modes and exact version-only blob transformations
 before atomically pushing master and the annotated tag. The GitHub Release job
 publishes checksummed assets and generated notes. Once the native downloads
-exist, a separate job publishes the packed npm artifact with OIDC provenance
+exist, the optional npm job publishes the packed npm artifact with OIDC provenance
 and disabled lifecycle scripts.
 Only the tag/GitHub release jobs have contents write; only npm publish has
 id-token write. No workflow runs on tag pushes. Do not manufacture or publish

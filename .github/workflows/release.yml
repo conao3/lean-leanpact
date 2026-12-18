@@ -7,6 +7,11 @@ on:
         description: Version component
         required: true
         options: [patch, minor, major]
+      publish_npm:
+        type: boolean
+        description: Also publish to npm with a configured trusted publisher
+        default: false
+        required: true
       dry_run:
         type: boolean
         description: Test every target without tagging or publishing
@@ -187,6 +192,7 @@ jobs:
           git push --atomic origin "$SHA:refs/heads/master" "refs/tags/v$VERSION"
 
   publish:
+    if: inputs.publish_npm && !inputs.dry_run
     needs: [check, github-release]
     permissions: {contents: read, id-token: write}
     runs-on: ubuntu-24.04
