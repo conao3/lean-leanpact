@@ -369,7 +369,24 @@ def cases : List Case := [
   { name := "pattern invalid non-string returns error",
     old := "{\"pattern\":123}",
     new := "true",
-    status := .error }
+    status := .error },
+  -- Nested $id resource scoping & shared-$ref expansion budget
+  { name := "nested $id scopes local $ref (old -> new incompatible)",
+    old := "{\"const\":{\"p\":\"a\"}}",
+    new := "{\"$id\":\"https://example.com/root\",\"$defs\":{\"T\":true},\"properties\":{\"p\":{\"$id\":\"child\",\"$defs\":{\"T\":false},\"$ref\":\"#/$defs/T\"}}}",
+    status := .incompatible, witness := some "{\"p\":\"a\"}" },
+  { name := "nested $id scopes local $ref (new -> old incompatible)",
+    old := "{\"$id\":\"https://example.com/root\",\"$defs\":{\"T\":true},\"properties\":{\"p\":{\"$id\":\"child\",\"$defs\":{\"T\":false},\"$ref\":\"#/$defs/T\"}}}",
+    new := "{\"const\":{\"p\":\"a\"}}",
+    status := .incompatible },
+  { name := "ref crossing nested $id boundary via $defs returns unknown",
+    old := "{\"$defs\":{\"sub\":{\"$id\":\"child\",\"$defs\":{\"T\":false},\"$ref\":\"#/$defs/T\"}},\"$ref\":\"#/$defs/sub\"}",
+    new := "true",
+    status := .unknown },
+  { name := "shared-$ref DAG exceeding total expansion budget returns unknown",
+    old := "{\"$defs\":{\"d0\":{\"allOf\":[{\"$ref\":\"#/$defs/d1\"},{\"$ref\":\"#/$defs/d1\"}]},\"d1\":{\"allOf\":[{\"$ref\":\"#/$defs/d2\"},{\"$ref\":\"#/$defs/d2\"}]},\"d2\":{\"allOf\":[{\"$ref\":\"#/$defs/d3\"},{\"$ref\":\"#/$defs/d3\"}]},\"d3\":{\"allOf\":[{\"$ref\":\"#/$defs/d4\"},{\"$ref\":\"#/$defs/d4\"}]},\"d4\":{\"allOf\":[{\"$ref\":\"#/$defs/d5\"},{\"$ref\":\"#/$defs/d5\"}]},\"d5\":{\"allOf\":[{\"$ref\":\"#/$defs/d6\"},{\"$ref\":\"#/$defs/d6\"}]},\"d6\":{\"allOf\":[{\"$ref\":\"#/$defs/d7\"},{\"$ref\":\"#/$defs/d7\"}]},\"d7\":{\"allOf\":[{\"$ref\":\"#/$defs/d8\"},{\"$ref\":\"#/$defs/d8\"}]},\"d8\":{\"allOf\":[{\"$ref\":\"#/$defs/d9\"},{\"$ref\":\"#/$defs/d9\"}]},\"d9\":{\"allOf\":[{\"$ref\":\"#/$defs/d10\"},{\"$ref\":\"#/$defs/d10\"}]},\"d10\":{\"allOf\":[{\"$ref\":\"#/$defs/d11\"},{\"$ref\":\"#/$defs/d11\"}]},\"d11\":{\"allOf\":[{\"$ref\":\"#/$defs/d12\"},{\"$ref\":\"#/$defs/d12\"}]},\"d12\":{\"allOf\":[{\"$ref\":\"#/$defs/d13\"},{\"$ref\":\"#/$defs/d13\"}]},\"d13\":{\"type\":\"integer\"}},\"$ref\":\"#/$defs/d0\"}",
+    new := "true",
+    status := .unknown }
 ]
 
 def runCase (c : Case) : IO Bool := do

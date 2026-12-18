@@ -220,6 +220,13 @@ PAIRS = [
      {"type": "object", "patternProperties": {"^S_": {"type": "integer"}}}),
     ({"type": "object", "properties": {"id": {"type": "integer"}}, "patternProperties": {"^S_": {"type": "string"}}, "additionalProperties": False},
      {"type": "object", "properties": {"id": {"type": "number"}}, "patternProperties": {"^S_": {"type": ["string", "null"]}}, "additionalProperties": False}),
+    # Nested $id resource scoping (both directions)
+    ({"const": {"p": "a"}},
+     {"$id": "https://example.com/root", "$defs": {"T": True},
+      "properties": {"p": {"$id": "child", "$defs": {"T": False}, "$ref": "#/$defs/T"}}}),
+    ({"$id": "https://example.com/root", "$defs": {"T": True},
+      "properties": {"p": {"$id": "child", "$defs": {"T": False}, "$ref": "#/$defs/T"}}},
+     {"const": {"p": "a"}}),
 ]
 
 

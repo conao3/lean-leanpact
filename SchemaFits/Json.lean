@@ -11,10 +11,12 @@ Schema 2020-12 documents onto them faithfully. The CLI tests and the
 cross-check against an independent validator exercise this boundary.
 
 The translation is conservative: any keyword or feature it does not understand
-(such as `pattern`, `patternProperties`, `unevaluatedProperties`, remote `$ref`,
-cyclic `$ref`, or depth limits) is reported as unsupported, and the CLI then
-answers `unknown` (exit code 2) instead of silently ignoring it. Malformed JSON
-Schema syntax is reported as an error (exit code 3).
+(such as `unevaluatedProperties`, unsupported ECMA-262 regex constructs like
+lookaround or backreferences, remote `$ref`, cyclic `$ref`, `$ref` crossing
+nested `$id` resource boundaries, or depth/expansion-budget limits) is reported
+as unsupported, and the CLI then answers `unknown` (exit code 2) instead of
+silently ignoring it. Malformed JSON Schema syntax is reported as an error
+(exit code 3).
 -/
 
 open Lean
@@ -27,6 +29,10 @@ def maxDecimalExponent : Nat := 10000
 
 /-- Maximum recursion / `$ref` expansion depth when parsing a JSON Schema. -/
 def maxSchemaDepth : Nat := 64
+
+/-- Maximum total schema-node / `$ref` expansions allowed when parsing a single
+JSON Schema document (guards against exponential shared-`$ref` DAG blowups). -/
+def maxSchemaNodes : Nat := 4096
 
 /-- Strip all factors of `p` from `n`, returning `(count, remainder)`. -/
 def stripFactor (p : Nat) (n : Nat) : Nat × Nat :=
@@ -98,12 +104,20 @@ mutual
     | (k, x) :: xs => do pure ((k, ← ofJVal x) :: (← ofMembers xs))
 end
 
+/-- Parser state tracking unsupported keyword paths and the remaining total
+schema-node expansion budget. -/
+structure ParseState where
+  unsupported : Array String := #[]
+  budget : Nat := maxSchemaNodes
+
 /-- The schema parser's monad: errors are invalid input, the state collects
-the JSON Pointers (with reasons) of unsupported keywords/features. -/
-abbrev P := StateT (Array String) (Except String)
+the JSON Pointers (with reasons) of unsupported keywords/features and enforces
+the total expansion budget. -/
+abbrev P := StateT ParseState (Except String)
 
 /-- Record an unsupported keyword or feature. -/
-def unsupported (path : String) : P Unit := modify (·.push path)
+def unsupported (path : String) : P Unit :=
+  modify fun st => { st with unsupported := st.unsupported.push path }
 
 /-- Escape a JSON Pointer reference token (RFC 6901). -/
 def escapeToken (s : String) : String :=
@@ -142,30 +156,56 @@ where
     | '~' :: _, _ => none
     | c :: rest, acc => go rest (c :: acc)
 
-/-- Resolve a local JSON Pointer (`""` or `"/a/b/0"`) inside `root`. -/
-def resolvePointer (root : Json) (ptr : String) : Option Json :=
-  if ptr.isEmpty then some root
-  else if !ptr.startsWith "/" then none
+/-- Result of resolving a local JSON Pointer inside a schema resource root. -/
+inductive PointerResult where
+  | notFound
+  | crossedIdBoundary
+  | found (target : Json)
+
+/-- Whether a JSON object node declares a nested `$id` resource. -/
+def hasNestedId : Json → Bool
+  | .obj kvs => (kvs.get? "$id").isSome
+  | _ => false
+
+/-- Resolve a local JSON Pointer (`""` or `"/a/b/0"`) inside `resourceRoot`,
+conservatively reporting `.crossedIdBoundary` if any traversed or target node
+beyond `resourceRoot` declares a nested `$id`. -/
+def resolvePointerChecked (resourceRoot : Json) (ptr : String) : PointerResult :=
+  if ptr.isEmpty then .found resourceRoot
+  else if !ptr.startsWith "/" then .notFound
   else
     let rawTokens := (ptr.drop 1).toString.splitOn "/"
-    rawTokens.foldlM (fun cur rawTok => do
-      let tok ← unescapeToken rawTok
-      match cur with
-      | .obj kvs => kvs.get? tok
-      | .arr xs =>
-        -- RFC 6901: array index has no leading zeros (except "0")
-        if tok == "0" then xs[0]?
-        else if tok.startsWith "0" then none
-        else
-          match tok.toNat? with
-          | some idx => xs[idx]?
-          | none => none
-      | _ => none) root
+    go resourceRoot rawTokens
+where
+  go (cur : Json) : List String → PointerResult
+    | [] => .found cur
+    | rawTok :: rest =>
+      match unescapeToken rawTok with
+      | none => .notFound
+      | some tok =>
+        let next? : Option Json :=
+          match cur with
+          | .obj kvs => kvs.get? tok
+          | .arr xs =>
+            if tok == "0" then xs[0]?
+            else if tok.startsWith "0" then none
+            else
+              match tok.toNat? with
+              | some idx => xs[idx]?
+              | none => none
+          | _ => none
+        match next? with
+        | none => .notFound
+        | some nxt =>
+          if hasNestedId nxt then .crossedIdBoundary
+          else go nxt rest
 
 /-- Keywords that carry no validation meaning in JSON Schema 2020-12
-(annotations, identifiers, metadata, and definition containers). -/
+(annotations, metadata, and definition containers). `$id` is handled explicitly
+for resource scoping; `$anchor`/`$dynamicAnchor`/`$dynamicRef` are reported as
+unsupported rather than ignored. -/
 def annotationKeywords : List String :=
-  ["$id", "$anchor", "$comment", "$defs", "definitions", "title", "description",
+  ["$comment", "$defs", "definitions", "title", "description",
    "default", "examples", "deprecated", "readOnly", "writeOnly", "format",
    "contentEncoding", "contentMediaType", "contentSchema"]
 
@@ -267,9 +307,16 @@ def parseStringArray (path : String) : Json → P (List String)
     pure out
   | _ => throw s!"{path}: expected an array of strings"
 
-/-- Parse a JSON Schema 2020-12 document recursively with local `$ref` resolution. -/
-def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : String) (j : Json) :
+/-- Parse a JSON Schema 2020-12 document recursively with resource-scoped local `$ref`
+resolution and a total schema-node expansion budget. -/
+def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
+    (visiting : List (String × String)) (path : String) (j : Json) :
     P Schema := do
+  let st ← get
+  if st.budget == 0 then
+    unsupported s!"{path} (schema expansion budget {maxSchemaNodes} exceeded)"
+    return Schema.top
+  set { st with budget := st.budget - 1 }
   match fuel with
   | 0 =>
     unsupported s!"{path} (schema depth or $ref expansion limit {maxSchemaDepth} exceeded)"
@@ -279,6 +326,19 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
     | .bool true => pure Schema.top
     | .bool false => pure Schema.bot
     | .obj kvs =>
+      -- In JSON Schema 2020-12, any subschema object with `$id` establishes a new
+      -- schema resource root for local `#/...` `$ref` resolution inside it.
+      let mut curRoot := resourceRoot
+      let mut curResPath := resourcePath
+      match kvs.get? "$id" with
+      | none => pure ()
+      | some (.str idStr) =>
+        if (idStr.splitOn "#").length > 1 then
+          unsupported s!"{path}/$id ($id with URI fragment '{idStr}' not supported)"
+        curRoot := j
+        curResPath := path
+      | some _ => throw s!"{path}/$id: expected a string"
+
       -- Check `$ref` first; in JSON Schema 2020-12 sibling keywords apply alongside `$ref`.
       let mut refSchema : Option Schema := none
       match kvs.get? "$ref" with
@@ -291,18 +351,25 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           match percentDecode frag with
           | none => throw s!"{path}/$ref: invalid percent-encoding in '{refStr}'"
           | some decoded =>
+            let visitKey := (curResPath, decoded)
             if !decoded.isEmpty && !decoded.startsWith "/" then
               unsupported s!"{path}/$ref (anchor $ref '{refStr}' not supported)"
-            else if visiting.contains decoded then
+            else if visiting.contains visitKey then
               unsupported s!"{path}/$ref (cyclic $ref '{refStr}')"
             else
-              match resolvePointer root decoded with
-              | none => throw s!"{path}/$ref: unresolved JSON Pointer '{refStr}'"
-              | some target =>
-                let rs ← parseSchemaRec fuel' root (decoded :: visiting)
-                  (if decoded.isEmpty then "#" else s!"#{decoded}") target
+              match resolvePointerChecked curRoot decoded with
+              | .notFound => throw s!"{path}/$ref: unresolved JSON Pointer '{refStr}'"
+              | .crossedIdBoundary =>
+                unsupported s!"{path}/$ref (crosses nested $id resource boundary '{refStr}')"
+              | .found target =>
+                let targetPath := if decoded.isEmpty then curResPath else s!"{curResPath}{decoded}"
+                let rs ← parseSchemaRec fuel' curRoot curResPath (visitKey :: visiting)
+                  targetPath target
                 refSchema := some rs
       | some _ => throw s!"{path}/$ref: expected a string"
+
+      let recParse (subPath : String) (subJ : Json) : P Schema :=
+        parseSchemaRec fuel' curRoot curResPath visiting subPath subJ
 
       let mut types : Kinds := {}
       let mut lower : Option Bound := none
@@ -338,7 +405,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
       for (k, v) in kvs.toList do
         let p := s!"{path}/{escapeToken k}"
         match k with
-        | "$ref" => pure ()
+        | "$ref" | "$id" => pure ()
         | "$schema" =>
           match v with
           | .str u => if !draft2020.contains u then unsupported s!"{p} (draft '{u}')"
@@ -389,7 +456,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
             if xs.isEmpty then throw s!"{p}: prefixItems must be non-empty"
             let mut ps : List Schema := []
             for idx in [:xs.size] do
-              let s ← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!
+              let s ← recParse s!"{p}/{idx}" xs[idx]!
               ps := ps ++ [s]
             pref := ps
             hasAtomConstraint := true
@@ -398,10 +465,10 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           match v with
           | .arr _ => unsupported s!"{p} (draft-07 array items not supported; use prefixItems)"
           | _ =>
-            items := some (← parseSchemaRec fuel' root visiting p v)
+            items := some (← recParse p v)
             hasAtomConstraint := true
         | "contains" =>
-          containsSchema := some (← parseSchemaRec fuel' root visiting p v)
+          containsSchema := some (← recParse p v)
           hasAtomConstraint := true
         | "minContains" =>
           minContains := some (← parseNat p v)
@@ -442,7 +509,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           | .obj ps =>
             let mut out : List (String × Schema) := []
             for (pk, pv) in ps.toList do
-              let s ← parseSchemaRec fuel' root visiting s!"{p}/{escapeToken pk}" pv
+              let s ← recParse s!"{p}/{escapeToken pk}" pv
               out := out ++ [(pk, s)]
             props := out
             hasAtomConstraint := true
@@ -451,7 +518,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           req ← parseStringArray p v
           hasAtomConstraint := true
         | "additionalProperties" =>
-          add := some (← parseSchemaRec fuel' root visiting p v)
+          add := some (← recParse p v)
           hasAtomConstraint := true
         | "minProperties" =>
           minP := some (← parseNat p v)
@@ -460,7 +527,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           maxP := some (← parseNat p v)
           hasAtomConstraint := true
         | "propertyNames" =>
-          pnames := some (← parseSchemaRec fuel' root visiting p v)
+          pnames := some (← recParse p v)
           hasAtomConstraint := true
         | "dependentRequired" =>
           match v with
@@ -477,7 +544,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           | .obj ds =>
             let mut out : List (String × Schema) := []
             for (dk, dv) in ds.toList do
-              let s ← parseSchemaRec fuel' root visiting s!"{p}/{escapeToken dk}" dv
+              let s ← recParse s!"{p}/{escapeToken dk}" dv
               out := out ++ [(dk, s)]
             depSch := out
             hasAtomConstraint := true
@@ -488,7 +555,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
             if xs.isEmpty then throw s!"{p}: allOf must be non-empty"
             let mut subs : List Schema := []
             for idx in [:xs.size] do
-              subs := subs ++ [← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!]
+              subs := subs ++ [← recParse s!"{p}/{idx}" xs[idx]!]
             extraConstraints := extraConstraints ++ [.allOf subs]
           | _ => throw s!"{p}: expected an array of schemas"
         | "anyOf" =>
@@ -497,7 +564,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
             if xs.isEmpty then throw s!"{p}: anyOf must be non-empty"
             let mut subs : List Schema := []
             for idx in [:xs.size] do
-              subs := subs ++ [← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!]
+              subs := subs ++ [← recParse s!"{p}/{idx}" xs[idx]!]
             extraConstraints := extraConstraints ++ [.anyOf subs]
           | _ => throw s!"{p}: expected an array of schemas"
         | "oneOf" =>
@@ -506,18 +573,18 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
             if xs.isEmpty then throw s!"{p}: oneOf must be non-empty"
             let mut subs : List Schema := []
             for idx in [:xs.size] do
-              subs := subs ++ [← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!]
+              subs := subs ++ [← recParse s!"{p}/{idx}" xs[idx]!]
             extraConstraints := extraConstraints ++ [.oneOf subs]
           | _ => throw s!"{p}: expected an array of schemas"
         | "not" =>
-          let ns ← parseSchemaRec fuel' root visiting p v
+          let ns ← recParse p v
           extraConstraints := extraConstraints ++ [.not ns]
         | "if" =>
-          ifS := some (← parseSchemaRec fuel' root visiting p v)
+          ifS := some (← recParse p v)
         | "then" =>
-          thenS := some (← parseSchemaRec fuel' root visiting p v)
+          thenS := some (← recParse p v)
         | "else" =>
-          elseS := some (← parseSchemaRec fuel' root visiting p v)
+          elseS := some (← recParse p v)
         | "pattern" =>
           match v with
           | .str patStr =>
@@ -530,7 +597,7 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
           | .obj ps =>
             let mut out : List (Regex × Schema) := []
             for (pk, pv) in ps.toList do
-              let sub ← parseSchemaRec fuel' root visiting s!"{p}/{escapeToken pk}" pv
+              let sub ← recParse s!"{p}/{escapeToken pk}" pv
               match Regex.parseEcma? pk with
               | some rx => out := out ++ [(rx, sub)]
               | none => unsupported s!"{p}/{escapeToken pk} (regex outside verified subset)"
@@ -579,7 +646,8 @@ def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : S
 
 /-- Parse a JSON Schema 2020-12 document. Returns the schema together with any
 unsupported keyword paths encountered. -/
-def parseSchema (j : Json) : Except String (Schema × Array String) :=
-  (parseSchemaRec maxSchemaDepth j [] "#" j).run #[]
+def parseSchema (j : Json) : Except String (Schema × Array String) := do
+  let (s, st) ← (parseSchemaRec maxSchemaDepth j "#" [] "#" j).run {}
+  pure (s, st.unsupported)
 
 end SchemaFits.JsonFront

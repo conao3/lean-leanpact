@@ -225,6 +225,30 @@ def Schema.bot : Schema := Schema.mkAtom Scalar.bot
 
 instance : Inhabited Schema := ⟨Schema.top⟩
 
+/-- Compatibility structure matching the pre-recursive flat `Schema` record layout
+(`base`, `props`, `required`, `additional`). Coerces automatically to `Schema` via
+`FlatSchema.toSchema`. -/
+structure FlatSchema where
+  base : Scalar := {}
+  props : List (String × Scalar) := []
+  required : List String := []
+  additional : Scalar := {}
+  deriving Repr
+
+/-- The scalar schema that applies to member `k` in a `FlatSchema`. -/
+def FlatSchema.propSchema (s : FlatSchema) (k : String) : Scalar :=
+  (s.props.lookup k).getD s.additional
+
+/-- Lift a `FlatSchema` into the recursive `Schema` model. -/
+def FlatSchema.toSchema (s : FlatSchema) : Schema :=
+  Schema.mkAtom
+    (base := s.base)
+    (props := s.props.map fun (k, sc) => (k, Schema.mkAtom sc))
+    (required := s.required)
+    (additional := some (Schema.mkAtom s.additional))
+
+instance : Coe FlatSchema Schema := ⟨FlatSchema.toSchema⟩
+
 /-! ## The acceptance predicate (specification) -/
 
 /-- A lower bound holds for a number. -/

@@ -18,6 +18,7 @@ import SchemaFits
 #print axioms SchemaFits.Examples.array_widening
 #print axioms SchemaFits.Examples.multipleOf_6_implies_3
 #print axioms SchemaFits.Examples.allOf_to_anyOf
+#print axioms SchemaFits.Examples.flat_shim_compatible
 #print axioms SchemaFits.Regex.mkSeq_iff
 #print axioms SchemaFits.Regex.mkAlt_iff
 #print axioms SchemaFits.Regex.nullable_iff

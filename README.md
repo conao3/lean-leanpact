@@ -65,9 +65,9 @@ $ nix run . -- check examples/user-v1.json examples/user-v2-closed.json
 incompatible: the old schema accepts this instance but the new schema rejects it
 counterexample: {"extra":null,"id":1}
 
-$ nix run . -- check examples/pattern.json examples/user-v1.json
+$ nix run . -- check examples/unevaluated.json examples/user-v1.json
 unknown: a schema uses keywords outside the supported subset
-unsupported in old: #/properties/email/pattern
+unsupported in old: #/unevaluatedProperties
 $ echo $?
 2
 ```
@@ -79,8 +79,8 @@ $ echo $?
 ```console
 $ nix run . -- check --json examples/age-17.json examples/age-18.json
 {"counterexample":{"age":17},"message":"the old schema accepts this instance but the new schema rejects it","result":"incompatible"}
-$ nix run . -- check --json examples/pattern.json examples/user-v1.json
-{"message":"a schema uses keywords outside the supported subset","result":"unknown","unsupported":{"new":[],"old":["#/properties/email/pattern"]}}
+$ nix run . -- check --json examples/unevaluated.json examples/user-v1.json
+{"message":"a schema uses keywords outside the supported subset","result":"unknown","unsupported":{"new":[],"old":["#/unevaluatedProperties"]}}
 ```
 
 | Exit | `result`       | Meaning                                                                  |
@@ -96,55 +96,101 @@ prefers.
 
 ## Supported subset
 
-SchemaFits reads JSON Schema 2020-12. A schema may be `true`, `false` or an
-object using these keywords:
+SchemaFits reads JSON Schema 2020-12. A schema may be `true`, `false`, or an
+arbitrarily nested object using these keywords:
 
-| Where                       | Keywords                                                                                   |
-| --------------------------- | ------------------------------------------------------------------------------------------ |
-| Root and property schemas   | `type` (string or array), `enum` and `const` (primitive values), `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `minLength`, `maxLength`, `minItems`, `maxItems` |
-| Root only (flat objects)    | `properties`, `required`, `additionalProperties` (boolean or a property-level schema)     |
-| Ignored (no validation effect) | `$schema` (2020-12 only, root only), `$id`, `$anchor`, `$comment`, `$defs`, `definitions`, `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format` (an annotation by default in 2020-12), `content*`, and `x-*` extensions |
+| Category | Supported keywords |
+| -------- | ------------------ |
+| Types & values | `type` (string or array of unique types), `enum` and `const` (arbitrary JSON values, including arrays and objects) |
+| Numbers | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` (exact rationals; integer tightening such as `exclusiveMinimum: 0` ≡ `minimum: 1` is proved) |
+| Strings | `minLength`, `maxLength`, `pattern` (verified regular-expression subset over Unicode `Char`) |
+| Arrays | `minItems`, `maxItems`, `prefixItems`, `items`, `uniqueItems`, `contains`, `minContains`, `maxContains` |
+| Objects | `properties` (recursively nested), `patternProperties`, `required`, `additionalProperties` (including full `properties` + `patternProperties` + `additionalProperties` interaction), `minProperties`, `maxProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas` |
+| Composition & conditionals | `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` |
+| References & scoping | Local JSON Pointer `$ref` (`#` and `#/...` with RFC 6901 `~0`/`~1` and URI percent-decoding), `$defs` / `definitions`, sibling keywords alongside `$ref`, nested `$id` resource scoping |
+| Annotations (no validation effect) | `$schema` (2020-12 only), `$comment`, `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format` (annotation by default in 2020-12), `contentEncoding`, `contentMediaType`, `contentSchema`, and `x-*` extensions |
 
-Everything else, for example `pattern`, `items`, `$ref`, `allOf`, `oneOf`,
-`if`, `patternProperties`, `uniqueItems`, `multipleOf`, nested `properties`,
-`enum` with arrays or objects, or a `$schema` other than 2020-12, is reported
-as unsupported and the answer is `unknown`. Ignoring such a keyword could turn
-a wrong answer into a confident one, so SchemaFits does not.
+### Conservative `unknown` boundaries
+
+SchemaFits never silently drops a validation-affecting keyword or approximates
+semantics it cannot prove. The following always return `unknown` (exit 2):
+
+* **Unsupported keywords**: `unevaluatedProperties`, `unevaluatedItems`,
+  `$anchor`, `$dynamicAnchor`, `$dynamicRef`, draft-07 tuple `items` arrays, or
+  any `$schema` other than Draft 2020-12.
+* **Regex features outside the verified subset**: backreferences (`\1`..`\9`),
+  lookaround (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`), word boundaries
+  (`\b`, `\B`), Unicode property escapes (`\p{...}`, `\P{...}`), control/hex
+  escapes (`\c`, `\x`, `\u`), mid-pattern anchors, and quantifiers exceeding the
+  expansion bound (`maxQuantifierRepeat = 64`).
+* **Unsafe `$ref` / resource limits**: remote or non-local `$ref`, anchor
+  `$ref`, cyclic `$ref`, `$ref` crossing into a nested `$id` resource boundary,
+  `$id` with a URI fragment, decimal exponents above `maxDecimalExponent = 10000`,
+  nesting depth above `maxSchemaDepth = 64`, or total schema/ref node expansion
+  above `maxSchemaNodes = 4096` (guarding shared-`$ref` DAGs).
+* **Incomplete structural subsumption**: the flat scalar decision procedure is
+  proved complete (`scalarSub_complete`), while general recursive/boolean/regex
+  subsumption is sound (`subsumes_sound`) and may return `unknown` when neither
+  a syntactic proof nor a verified counterexample is found.
 
 Semantics follow 2020-12: `integer` is any number with a zero fractional part
 (`1.0` is an integer), numbers are compared exactly as rationals (no floating
-point), and string length counts Unicode code points.
-
-The check is sound but not complete. It may answer `unknown` on a pair that
-is in fact compatible, for example `{"type":"integer","exclusiveMinimum":0}`
-against `{"type":"integer","minimum":1}`, because it does not yet tighten
-bounds to integers. OpenAPI documents are planned, not supported.
+point), and string length counts Unicode scalar values.
 
 ## What is proved
 
-The library models JSON values (`JVal`) and normalized schemas (`Schema`), and
-defines acceptance as a plain logical predicate, `Accepts`, written separately
-from the checker. The theorems (in [`SchemaFits/Check.lean`](SchemaFits/Check.lean))
-are:
+The library models JSON values (`JVal`), regular expressions (`Regex`), and
+recursive schemas (`Schema`), and defines acceptance as a plain logical
+predicate, `Accepts`, written independently of `validate` and `check`. The main
+theorems (in [`SchemaFits/Check.lean`](SchemaFits/Check.lean),
+[`SchemaFits/Validate.lean`](SchemaFits/Validate.lean),
+[`SchemaFits/Subsume.lean`](SchemaFits/Subsume.lean),
+[`SchemaFits/ScalarSubsume.lean`](SchemaFits/ScalarSubsume.lean), and
+[`SchemaFits/Regex.lean`](SchemaFits/Regex.lean)) are:
 
 ```lean
 def Compatible (old new : Schema) : Prop :=
   ∀ v, Accepts old v → Accepts new v
 
+theorem validate_iff (s : Schema) (v : JVal) :
+    validate s v = true ↔ Accepts s v
+
+theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) :
+    Compatible a b
+
+theorem scalarSub_complete {a b : Scalar} (h : ∀ v, ScalarAccepts a v → ScalarAccepts b v) :
+    scalarSub a b = true
+
+theorem Regex.matchesB_iff (r : Regex) (s : String) :
+    r.matchesB s = true ↔ r.Matches s.toList
+
+theorem Regex.subsumes_sound {r1 r2 : Regex} (h : Regex.subsumes r1 r2 = true) :
+    ∀ cs, r1.Matches cs → r2.Matches cs
+
 theorem check_compatible_sound {old new : Schema} (h : check old new = .compatible) :
-    ∀ v, Accepts old v → Accepts new v
+    Compatible old new
 
 theorem check_incompatible_sound {old new : Schema} {w : JVal}
     (h : check old new = .incompatible w) : Accepts old w ∧ ¬ Accepts new w
 
-theorem check_incompatible_not_compatible {old new : Schema} {w : JVal}
-    (h : check old new = .incompatible w) : ¬ Compatible old new
+theorem check_incompatible_uniqueKeys {old new : Schema} {w : JVal}
+    (h : check old new = .incompatible w) : w.uniqueKeys = true
 ```
 
-Supporting results include `validate_iff` (the executable validator agrees with
-`Accepts`) and `subsumes_sound` (the syntactic subsumption test implies
-`Compatible`). The counterexample search is a heuristic and is not trusted:
-every candidate is re-checked with the proved validator before it is returned.
+The counterexample search is a heuristic and is not trusted: every candidate is
+re-checked with the proved validator (`validate`) and `JVal.uniqueKeys` before
+it is returned, and the CLI additionally round-trip verifies serialized JSON
+witnesses.
+
+### Lean library migration note (`FlatSchema` shim)
+
+To support recursive schemas, composition, conditionals, and regular
+expressions, `Schema` is an `inductive` type rather than the earlier flat
+`structure`. Existing Lean code that constructed flat schemas with record
+syntax `{ base := ..., props := [...], required := [...], additional := ... }`
+can migrate by annotating the value as `FlatSchema` (which preserves the exact
+old field names and `propSchema` accessor and coerces automatically to `Schema`
+via `Coe FlatSchema Schema`), or by using `Schema.mkAtom`.
 
 [`SchemaFits/Examples.lean`](SchemaFits/Examples.lean) has the Lean kernel run
 `check` on concrete schemas, for example:
@@ -170,10 +216,12 @@ and are tested instead of proved:
 * **JSON parsing** uses Lean's `Lean.Json.parse`. Duplicate object keys keep
   the last value.
 * **Schema translation** ([`SchemaFits/Json.lean`](SchemaFits/Json.lean))
-  maps a JSON Schema document to `Schema`, including combining `minimum` with
-  `exclusiveMinimum`, and `enum` with `const`. Unknown keywords are never
-  dropped silently.
-* **Printing** a counterexample back to JSON (exact decimals).
+  maps a JSON Schema 2020-12 document (including local `$ref` resolution,
+  nested `$id` resource scoping, and conservative ECMA-262 regex parsing) to
+  `Schema`. Unknown keywords and unsupported regex features are never dropped
+  silently.
+* **Printing and round-trip verification** of counterexamples back to finite
+  JSON decimals ([`SchemaFits/Cli.lean`](SchemaFits/Cli.lean)).
 * **The CLI** (argument handling, files, exit codes).
 
 To cover this boundary, [`scripts/check_cli.py`](scripts/check_cli.py) runs
@@ -181,9 +229,9 @@ the built CLI and cross-checks it with an independent validator,
 [python-jsonschema](https://github.com/python-jsonschema/jsonschema)
 (`Draft202012Validator`, 4.26.0 from nixpkgs): every counterexample must be
 valid under OLD and invalid under NEW, and every `compatible` verdict is fuzzed
-with thousands of generated instances. It also checks error handling and exit
-codes. [`Tests.lean`](Tests.lean) adds 33 parser and verdict cases, including
-boundary and malformed inputs.
+with thousands of generated instances across 52 schema pairs and 12 CLI example
+cases. [`Tests.lean`](Tests.lean) adds 110 parser, semantics, and verdict cases,
+including boundary, regex, `$id`/`$ref`, budget, and malformed inputs.
 
 ## The name
 

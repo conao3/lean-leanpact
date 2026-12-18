@@ -97,4 +97,14 @@ theorem allOf_to_anyOf :
       .compatible := by
   with_unfolding_all rfl
 
+/-- Compatibility shim: `FlatSchema` record syntax coerces directly to `Schema`. -/
+def flatAge (n : Int) : FlatSchema :=
+  { base := { types := { Kinds.none with obj := true } }
+    props := [("age", { types := { Kinds.none with int := true }, lower := some ⟨Rat.ofInt n, false⟩ })]
+    required := ["age"] }
+
+theorem flat_shim_compatible :
+    check (flatAge 18) (flatAge 17) = .compatible := by
+  with_unfolding_all rfl
+
 end SchemaFits.Examples

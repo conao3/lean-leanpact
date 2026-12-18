@@ -1,10 +1,15 @@
 # Development
 
-- `SchemaFits/Basic.lean` defines the model (`JVal`, `Scalar`, `Schema`) and the
-  specification `Accepts`. Keep `Accepts` a plain logical statement; do not
-  define it in terms of `validate` or `check`.
+- `SchemaFits/Regex.lean` defines the verified regular-expression subset
+  (`Regex`, `Regex.Matches`), Brzozowski derivative matcher (`matchesB_iff`),
+  structural subsumption (`subsumes_sound`), and conservative ECMA-262 parser.
+- `SchemaFits/Basic.lean` defines the model (`JVal`, `Scalar`, `Schema`,
+  `FlatSchema`) and the specification `Accepts`. Keep `Accepts` a plain logical
+  statement; do not define it in terms of `validate` or `check`.
 - `SchemaFits/Validate.lean` is the executable validator and `validate_iff`.
-- `SchemaFits/Subsume.lean` is the syntactic subsumption test and
+- `SchemaFits/ScalarSubsume.lean` is the flat scalar decision procedure,
+  `scalarSub_sound`, and `scalarSub_complete`.
+- `SchemaFits/Subsume.lean` is the recursive syntactic subsumption test and
   `subsumes_sound`.
 - `SchemaFits/Check.lean` is `check`, the untrusted counterexample generator,
   and the main theorems `check_compatible_sound` and
