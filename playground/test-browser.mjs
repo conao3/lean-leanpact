@@ -107,5 +107,7 @@ try {
   console.log("Chromium: native verdict, presets, swap, clear/copy, keyboard, exact numbers and mobile layout passed.");
 } finally {
   await stop(chrome); await stop(server); await dir.close();
-  await rm(tmp,{recursive:true,force:true}); // Only the private directory returned by mkdtemp.
+  // Chrome helpers can finish writing the profile after the main process exits.
+  // Retry transient filesystem errors only within our private mkdtemp directory.
+  await rm(tmp, {recursive:true, force:true, maxRetries:8, retryDelay:100});
 }
