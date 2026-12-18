@@ -264,10 +264,12 @@ theorem mergeTwoAtoms_sound {s1 s2 m : Schema} {v : JVal}
     (hm : mergeTwoAtoms s1 s2 = some m) (h1 : Accepts s1 v) (h2 : Accepts s2 v) :
     Accepts m v := by
   cases s1 with
-  | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ | pattern _ | patProps _ _ _ => simp [mergeTwoAtoms] at hm
+  | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ | pattern _ | patProps _ _ _
+  | unevalProps _ _ | unevalItems _ _ => simp [mergeTwoAtoms] at hm
   | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
     cases s2 with
-    | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ | pattern _ | patProps _ _ _ => simp [mergeTwoAtoms] at hm
+    | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ | pattern _ | patProps _ _ _
+    | unevalProps _ _ | unevalItems _ _ => simp [mergeTwoAtoms] at hm
     | atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
       simp only [mergeTwoAtoms, Option.some.injEq] at hm
       subst hm
@@ -591,6 +593,8 @@ def Schema.nodeCount : Schema → Nat
   | .cond ifS thenS elseS => 1 + ifS.nodeCount + optCount thenS + optCount elseS
   | .pattern _ => 1
   | .patProps pats _ add => 1 + patPairCount pats + optCount add
+  | .unevalProps inner u => 1 + inner.nodeCount + u.nodeCount
+  | .unevalItems inner u => 1 + inner.nodeCount + u.nodeCount
 where
   listCount : List Schema → Nat
     | [] => 0
@@ -634,6 +638,8 @@ mutual
       (match elseS with | some e => schemaEmptyF fuel e | none => subsumesF fuel Schema.top ifS)
     | _ + 1, .pattern _ => false
     | _ + 1, .patProps _ _ _ => false
+    | fuel + 1, .unevalProps inner _ => schemaEmptyF fuel inner
+    | fuel + 1, .unevalItems inner _ => schemaEmptyF fuel inner
 
   /-- Sound disjointness check: if `disjointF fuel a b = true`, then no value is accepted by both. -/
   def disjointF : Nat → Schema → Schema → Bool
@@ -810,19 +816,43 @@ mutual
       | _, _ => false
 end
 
-/-- Direct finite-domain subsumption for primitive `enum`/`const` schemas
-against any target schema `b`. -/
-def primEnumSubsumes (a b : Schema) : Bool :=
-  match a with
-  | .atom b1 _ _ _ _ _ _ _ _ _ _ _ _ _ _ =>
+/-- Extract a finite list of candidate `JVal`s that covers every value accepted
+by `a` up to `JVal.jsonEq`, if `a` (or any conjunct of an `allOf`) carries a
+primitive `enum` or general `enumAny`. -/
+def finiteCandidates? : Schema → Option (List JVal)
+  | .atom b1 _ e1 _ _ _ _ _ _ _ _ _ _ _ _ =>
     match b1.enum with
-    | some ps => ps.all (fun p => !validate a p.toJVal || validate b p.toJVal)
-    | none => false
-  | _ => false
+    | some ps => some (ps.map Prim.toJVal)
+    | none => e1
+  | .allOf xs =>
+    let rec go : List Schema → Option (List JVal)
+      | [] => none
+      | x :: rest =>
+        match finiteCandidates? x with
+        | some vs => some vs
+        | none => go rest
+    go xs
+  | .unevalProps inner _ => finiteCandidates? inner
+  | .unevalItems inner _ => finiteCandidates? inner
+  | _ => none
+
+/-- Drop outer `unevalProps` / `unevalItems` wrappers (strictly weakening a schema). -/
+def stripUneval : Schema → Schema
+  | .unevalProps inner _ => stripUneval inner
+  | .unevalItems inner _ => stripUneval inner
+  | s => s
+
+/-- Direct finite-domain subsumption for `enum`/`const` schemas (including
+arrays, objects, and `allOf` wrappers) against any target schema `b`. -/
+def finiteEnumSubsumes (a b : Schema) : Bool :=
+  match finiteCandidates? a with
+  | some vs => vs.all (fun v => !validate a v || validate b v)
+  | none => false
 
 /-- Top-level recursive subsumption check. -/
 def subsumes (a b : Schema) : Bool :=
-  primEnumSubsumes a b || subsumesF (a.nodeCount + b.nodeCount + 32) a b
+  finiteEnumSubsumes a b ||
+  subsumesF (a.nodeCount + b.nodeCount + 32) (stripUneval a) b
 
 /-! ## Soundness proofs -/
 
@@ -1074,6 +1104,8 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
           | some e => rw [he] at h; exact ihEmpty e h.2 v (hv.2 hif e he)
       | pattern _ => simp [schemaEmptyF] at h
       | patProps _ _ _ => simp [schemaEmptyF] at h
+      | unevalProps inner _ => exact ihEmpty inner h v (by rw [Accepts] at hv; exact hv.1)
+      | unevalItems inner _ => exact ihEmpty inner h v (by rw [Accepts] at hv; exact hv.1)
     have hDisj : ∀ a b, disjointF (fuel + 1) a b = true → ∀ v, Accepts a v → ¬ Accepts b v := by
       intro a b h v ha hb
       simp only [disjointF, Bool.or_eq_true] at h
@@ -1121,7 +1153,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             rw [Accepts] at ha
             obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
             exact ihDisj x _ (h3 x hx) v hxa hb
-        | cond ifA thenA elseA | pattern _ | patProps _ _ _ =>
+        | cond ifA thenA elseA | pattern _ | patProps _ _ _ | unevalProps _ _ | unevalItems _ _ =>
           cases b with
           | not b' => rw [Accepts] at hb; exact hb (ihSub _ b' h3 v ha)
           | allOf ys =>
@@ -1158,7 +1190,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             rw [Accepts] at hb
             obtain ⟨⟨y, hy⟩, _, hyb⟩ := mem_of_countSat_pos hb
             exact ihDisj _ y (h3 y hy) v ha hyb
-          | cond _ _ _ | pattern _ | patProps _ _ _ => simp at h3
+          | cond _ _ _ | pattern _ | patProps _ _ _ | unevalProps _ _ | unevalItems _ _ => simp at h3
           | atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
             rw [Accepts] at ha hb
             simp only [Bool.or_eq_true, Bool.and_eq_true] at h3
@@ -1430,7 +1462,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
               | none => rw [he] at h; exact ihSub (.not ifA) _ h.2 v (by rw [Accepts]; exact hif)
               | some e => rw [he] at h; exact ihSub e _ h.2 v (ha.2 hif e he)
           | pattern _ => cases h
-          | patProps _ _ _ => cases h
+          | patProps _ _ _ | unevalProps _ _ | unevalItems _ _ => cases h
           | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
             have ha_orig := ha
             rw [Accepts] at ha ⊢
@@ -1746,7 +1778,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             rw [Accepts] at ha ⊢
             intro t ht
             exact Regex.subsumes_sound h t.toList (ha t ht)
-          | patProps _ _ _ => cases h
+          | patProps _ _ _ | unevalProps _ _ | unevalItems _ _ => cases h
           | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
             rw [Accepts] at ha
             rw [Accepts.eq_def]
@@ -1806,7 +1838,7 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
             · cases he : elseA with
               | none => rw [he] at h; exact ihSub (.not ifA) _ h.2 v (by rw [Accepts]; exact hif)
               | some e => rw [he] at h; exact ihSub e _ h.2 v (ha.2 hif e he)
-          | pattern _ => cases h
+          | pattern _ | unevalProps _ _ | unevalItems _ _ => cases h
           | patProps pats1 kk1 add1 =>
             rw [Accepts] at ha ⊢
             intro kvs hkv
@@ -1920,27 +1952,658 @@ theorem subsumesF_sound_all : ∀ (fuel : Nat),
                   | some s1 =>
                     rw [had1] at hAdd
                     exact ihSub s1 a2 hAdd.1 x (h1a k x hkx hlu s1 had1)
+        | unevalProps _ _ | unevalItems _ _ =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | not a' =>
+            cases a' with
+            | not a'' =>
+              exact ihSub a'' _ h v (Classical.byContradiction fun hna => by
+                rw [Accepts] at ha; exact ha (by rw [Accepts]; exact hna))
+            | _ => simp at h
+          | cond ifA thenA elseA =>
+            simp only [Bool.and_eq_true] at h
+            rw [Accepts] at ha
+            by_cases hif : Accepts ifA v
+            · cases ht : thenA with
+              | none => rw [ht] at h; exact ihSub ifA _ h.1 v hif
+              | some t => rw [ht] at h; exact ihSub t _ h.1 v (ha.1 hif t ht)
+            · cases he : elseA with
+              | none => rw [he] at h; exact ihSub (.not ifA) _ h.2 v (by rw [Accepts]; exact hif)
+              | some e => rw [he] at h; exact ihSub e _ h.2 v (ha.2 hif e he)
+          | _ => cases h
     ⟨hEmpty, hDisj, hSub⟩
 
-theorem primEnumSubsumes_sound {a b : Schema} (h : primEnumSubsumes a b = true) :
+private theorem jsonEqObjHas_iff {k : String} {x : JVal} {b : List (String × JVal)} :
+    JVal.jsonEqObjHas k x b ↔ ∃ y, (k, y) ∈ b ∧ JVal.jsonEq x y := by
+  induction b with
+  | nil => simp [JVal.jsonEqObjHas]
+  | cons p rest ih =>
+    rcases p with ⟨k', y⟩
+    simp only [JVal.jsonEqObjHas, ih, List.mem_cons, Prod.mk.injEq]
+    constructor
+    · rintro (⟨rfl, hxy⟩ | ⟨y', hm, hxy⟩)
+      · exact ⟨y, Or.inl ⟨rfl, rfl⟩, hxy⟩
+      · exact ⟨y', Or.inr hm, hxy⟩
+    · rintro ⟨y', (⟨rfl, rfl⟩ | hm), hxy⟩
+      · exact Or.inl ⟨rfl, hxy⟩
+      · exact Or.inr ⟨y', hm, hxy⟩
+
+private theorem jsonEqObjSub_iff {a b : List (String × JVal)} :
+    JVal.jsonEqObjSub a b ↔ ∀ k x, (k, x) ∈ a → ∃ y, (k, y) ∈ b ∧ JVal.jsonEq x y := by
+  induction a with
+  | nil => simp [JVal.jsonEqObjSub]
+  | cons p rest ih =>
+    rcases p with ⟨k', x'⟩
+    simp only [JVal.jsonEqObjSub, jsonEqObjHas_iff, ih, List.mem_cons, Prod.mk.injEq]
+    constructor
+    · rintro ⟨h1, h2⟩ k x (⟨rfl, rfl⟩ | hm)
+      · exact h1
+      · exact h2 k x hm
+    · intro h
+      exact ⟨h k' x' (Or.inl ⟨rfl, rfl⟩), fun k x hm => h k x (Or.inr hm)⟩
+
+private theorem jsonEq_refl_aux (n : Nat) :
+    ∀ a : JVal, sizeOf a ≤ n → JVal.jsonEq a a := by
+  induction n with
+  | zero =>
+    intro a h; cases a <;> simp at h
+  | succ n ih =>
+    intro a h
+    cases a with
+    | null | bool _ | num _ | str _ => simp [JVal.jsonEq]
+    | arr xs =>
+      have hxs : ∀ x ∈ xs, JVal.jsonEq x x := fun x hx => by
+        have hlt := sizeOf_lt_of_mem hx
+        have : sizeOf x ≤ n := by simp at h; omega
+        exact ih x this
+      simp only [JVal.jsonEq]
+      clear h ih
+      induction xs with
+      | nil => simp [JVal.jsonEqList]
+      | cons x rest ihL =>
+        simp only [JVal.jsonEqList]
+        exact ⟨hxs x (by simp), ihL (fun y hy => hxs y (List.mem_cons_of_mem _ hy))⟩
+    | obj kvs =>
+      have hsub : JVal.jsonEqObjSub kvs kvs := by
+        rw [jsonEqObjSub_iff]
+        intro k x hkx
+        have hlt := sizeOf_snd_lt_of_mem hkx
+        have : sizeOf x ≤ n := by simp at h; omega
+        exact ⟨x, hkx, ih x this⟩
+      simp only [JVal.jsonEq]
+      exact ⟨hsub, hsub⟩
+
+/-- Reflexivity of `JVal.jsonEq`. -/
+theorem jsonEq_refl (a : JVal) : JVal.jsonEq a a :=
+  jsonEq_refl_aux (sizeOf a) a (Nat.le_refl _)
+
+private theorem jsonEq_symm_aux (n : Nat) :
+    ∀ a b : JVal, sizeOf a + sizeOf b ≤ n → JVal.jsonEq a b → JVal.jsonEq b a := by
+  induction n with
+  | zero =>
+    intro a _ h _; cases a <;> simp at h
+  | succ n ih =>
+    intro a b h hab
+    cases a <;> cases b <;> simp only [JVal.jsonEq] at hab ⊢ <;> try exact hab
+    · exact Eq.symm hab
+    · exact Eq.symm hab
+    · exact Eq.symm hab
+    · rename_i xs ys
+      have hle : sizeOf xs + sizeOf ys ≤ n := by simp at h; omega
+      clear h
+      induction xs generalizing ys with
+      | nil => cases ys <;> simp [JVal.jsonEqList] at hab ⊢
+      | cons x rx ihL =>
+        cases ys with
+        | nil => simp [JVal.jsonEqList] at hab
+        | cons y ry =>
+          simp only [JVal.jsonEqList] at hab ⊢
+          rcases hab with ⟨hxy, hrest⟩
+          have hx : sizeOf x + sizeOf y ≤ n := by simp at hle; omega
+          have hr : sizeOf rx + sizeOf ry ≤ n := by simp at hle; omega
+          exact ⟨ih x y hx hxy, ihL ry hrest hr⟩
+    · exact ⟨hab.2, hab.1⟩
+
+/-- Symmetry of `JVal.jsonEq`. -/
+theorem jsonEq_symm {a b : JVal} (h : JVal.jsonEq a b) : JVal.jsonEq b a :=
+  jsonEq_symm_aux (sizeOf a + sizeOf b) a b (Nat.le_refl _) h
+
+private theorem jsonEqList_length {xs ys : List JVal} (h : JVal.jsonEqList xs ys) :
+    xs.length = ys.length := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [JVal.jsonEqList] at h ⊢
+  | cons x rx ih =>
+    cases ys with
+    | nil => simp [JVal.jsonEqList] at h
+    | cons y ry =>
+      simp only [JVal.jsonEqList] at h
+      simp [ih h.2]
+
+private theorem jsonEqList_getElem? {xs ys : List JVal} (h : JVal.jsonEqList xs ys)
+    {i : Nat} {x : JVal} (hx : xs[i]? = some x) :
+    ∃ y, ys[i]? = some y ∧ JVal.jsonEq x y := by
+  induction xs generalizing ys i with
+  | nil => simp at hx
+  | cons a rx ih =>
+    cases ys with
+    | nil => simp [JVal.jsonEqList] at h
+    | cons b ry =>
+      simp only [JVal.jsonEqList] at h
+      cases i with
+      | zero =>
+        simp at hx
+        subst hx
+        exact ⟨b, by simp, h.1⟩
+      | succ i' =>
+        simp at hx
+        exact ih h.2 hx
+
+private theorem jsonEqList_mem {xs ys : List JVal} (h : JVal.jsonEqList xs ys)
+    {x : JVal} (hx : x ∈ xs) : ∃ y ∈ ys, JVal.jsonEq x y := by
+  induction xs generalizing ys with
+  | nil => cases hx
+  | cons a rx ih =>
+    cases ys with
+    | nil => simp [JVal.jsonEqList] at h
+    | cons b ry =>
+      simp only [JVal.jsonEqList] at h
+      rcases List.mem_cons.mp hx with rfl | hrx
+      · exact ⟨b, by simp, h.1⟩
+      · obtain ⟨y, hy, hxy⟩ := ih h.2 hrx
+        exact ⟨y, List.mem_cons_of_mem _ hy, hxy⟩
+
+private theorem jsonEqList_allUnique {xs ys : List JVal} (h : JVal.jsonEqList xs ys)
+    (hu : AllUniqueJson xs) : AllUniqueJson ys := by
+  induction xs generalizing ys with
+  | nil => cases ys <;> simp [JVal.jsonEqList] at h; trivial
+  | cons a rx ih =>
+    cases ys with
+    | nil => simp [JVal.jsonEqList] at h
+    | cons b ry =>
+      simp only [JVal.jsonEqList] at h
+      rcases hu with ⟨hno, hrest⟩
+      refine ⟨?_, ih h.2 hrest⟩
+      intro y hy hby
+      have hsym : JVal.jsonEqList ry rx := by
+        have := jsonEq_symm (a := .arr rx) (b := .arr ry) (by simpa [JVal.jsonEq] using h.2)
+        simpa [JVal.jsonEq] using this
+      obtain ⟨x, hx, hyx⟩ := jsonEqList_mem hsym hy
+      exact hno x hx (jsonEq_trans _ _ _ h.1 (jsonEq_trans _ _ _ hby hyx))
+
+private theorem jsonEqList_countSat {P : JVal → Prop}
+    (hP : ∀ x y, JVal.jsonEq x y → (P x ↔ P y))
+    {xs ys : List JVal} {n : Nat} (h : JVal.jsonEqList xs ys)
+    (hc : CountSat P xs n) : CountSat P ys n := by
+  induction hc generalizing ys with
+  | nil => cases ys <;> simp [JVal.jsonEqList] at h; exact .nil
+  | cons_yes hpx _ ih =>
+    cases ys with
+    | nil => simp [JVal.jsonEqList] at h
+    | cons y ry =>
+      simp only [JVal.jsonEqList] at h
+      exact .cons_yes ((hP _ _ h.1).1 hpx) (ih h.2)
+  | cons_no hnpx _ ih =>
+    cases ys with
+    | nil => simp [JVal.jsonEqList] at h
+    | cons y ry =>
+      simp only [JVal.jsonEqList] at h
+      exact .cons_no (fun hpy => hnpx ((hP _ _ h.1).2 hpy)) (ih h.2)
+
+private theorem eraseDups_length_eq_of_mem_iff {l1 l2 : List String}
+    (h : ∀ x, x ∈ l1 ↔ x ∈ l2) : l1.eraseDups.length = l2.eraseDups.length := by
+  have h12 : l1.eraseDups.length ≤ l2.eraseDups.length :=
+    nodup_length_le_of_subset _ _ (nodup_eraseDups_list l1) fun x hx =>
+      List.mem_eraseDups.2 ((h x).1 (List.mem_eraseDups.1 hx))
+  have h21 : l2.eraseDups.length ≤ l1.eraseDups.length :=
+    nodup_length_le_of_subset _ _ (nodup_eraseDups_list l2) fun x hx =>
+      List.mem_eraseDups.2 ((h x).2 (List.mem_eraseDups.1 hx))
+  omega
+
+private theorem scalarAccepts_jsonEq {s : Scalar} {v1 v2 : JVal} (heq : JVal.jsonEq v1 v2)
+    (ha : ScalarAccepts s v1) : ScalarAccepts s v2 := by
+  cases v1 <;> cases v2 <;> simp only [JVal.jsonEq] at heq <;> try exact False.elim heq
+  · exact ha
+  · cases heq; exact ha
+  · cases heq; exact ha
+  · cases heq; exact ha
+  · rename_i xs ys
+    have hlen := jsonEqList_length heq
+    refine ⟨ha.1, ?_, ?_, ?_, ?_⟩
+    · intro _ h; cases h
+    · intro _ h; cases h
+    · intro ys' h; cases h; rw [← hlen]; exact ha.2.2.2.1 xs rfl
+    · intro es hes
+      obtain ⟨p, _, hpv⟩ := ha.2.2.2.2 es hes
+      cases p <;> simp [Prim.toJVal] at hpv
+  · rename_i as bs
+    refine ⟨ha.1, ?_, ?_, ?_, ?_⟩
+    · intro _ h; cases h
+    · intro _ h; cases h
+    · intro _ h; cases h
+    · intro es hes
+      obtain ⟨p, _, hpv⟩ := ha.2.2.2.2 es hes
+      cases p <;> simp [Prim.toJVal] at hpv
+
+private theorem countSat_congr {α : Type} {P Q : α → Prop} (h : ∀ x, P x ↔ Q x)
+    {xs : List α} {n : Nat} (hc : CountSat P xs n) : CountSat Q xs n := by
+  induction hc with
+  | nil => exact .nil
+  | cons_yes hp _ ih => exact .cons_yes ((h _).1 hp) ih
+  | cons_no hnp _ ih => exact .cons_no (fun hq => hnp ((h _).2 hq)) ih
+
+private theorem accepts_jsonEq_aux (n : Nat) :
+    ∀ (s : Schema), sizeOf s ≤ n →
+      (∀ {v1 v2 : JVal}, JVal.jsonEq v1 v2 → (Accepts s v1 → Accepts s v2)) ∧
+      (∀ {v1 v2 : JVal} (k : String), JVal.jsonEq v1 v2 → (EvalProp s v1 k → EvalProp s v2 k)) ∧
+      (∀ {v1 v2 : JVal} (i : Nat), JVal.jsonEq v1 v2 → (EvalItem s v1 i → EvalItem s v2 i)) := by
+  induction n with
+  | zero =>
+    intro s hs; cases s <;> simp at hs
+  | succ n ihAll =>
+    have ih : ∀ s', sizeOf s' ≤ n → ∀ {v1 v2}, JVal.jsonEq v1 v2 → (Accepts s' v1 → Accepts s' v2) :=
+      fun s' hs' _ _ heq => (ihAll s' hs').1 heq
+    have ihIff : ∀ s', sizeOf s' ≤ n → ∀ {v1 v2}, JVal.jsonEq v1 v2 →
+        (Accepts s' v1 ↔ Accepts s' v2) := fun s' hs' _ _ heq =>
+      ⟨ih s' hs' heq, ih s' hs' (jsonEq_symm heq)⟩
+    have ihP : ∀ s', sizeOf s' ≤ n → ∀ {v1 v2} k, JVal.jsonEq v1 v2 → (EvalProp s' v1 k → EvalProp s' v2 k) :=
+      fun s' hs' _ _ k heq => (ihAll s' hs').2.1 k heq
+    have ihI : ∀ s', sizeOf s' ≤ n → ∀ {v1 v2} i, JVal.jsonEq v1 v2 → (EvalItem s' v1 i → EvalItem s' v2 i) :=
+      fun s' hs' _ _ i heq => (ihAll s' hs').2.2 i heq
+    intro s hs
+    refine ⟨?_, ?_, ?_⟩
+    case refine_1 =>
+      intro v1 v2 heq ha
+      cases s with
+    | unevalProps inner u =>
+      have hin : sizeOf inner ≤ n := by simp at hs; omega
+      have hu : sizeOf u ≤ n := by simp at hs; omega
+      rw [Accepts] at ha ⊢
+      refine ⟨ih inner hin heq ha.1, ?_⟩
+      intro bs hbs k y hky hnep
+      subst hbs
+      cases v1 with
+      | obj as =>
+        have heqObj : JVal.jsonEq (.obj as) (.obj bs) := heq
+        simp only [JVal.jsonEq] at heq
+        rcases heq with ⟨_, hba⟩
+        rw [jsonEqObjSub_iff] at hba
+        obtain ⟨x, hkx, hyx⟩ := hba k y hky
+        have hnep1 : ¬ EvalProp inner (.obj as) k := fun hp =>
+          hnep (ihP inner hin k heqObj hp)
+        exact ih u hu (jsonEq_symm hyx) (ha.2 as rfl k x hkx hnep1)
+      | _ => simp [JVal.jsonEq] at heq
+    | unevalItems inner u =>
+      have hin : sizeOf inner ≤ n := by simp at hs; omega
+      have hu : sizeOf u ≤ n := by simp at hs; omega
+      rw [Accepts] at ha ⊢
+      refine ⟨ih inner hin heq ha.1, ?_⟩
+      intro ys hys i y hyi hnei
+      subst hys
+      cases v1 with
+      | arr xs =>
+        have heqArr : JVal.jsonEq (.arr xs) (.arr ys) := heq
+        have hsym : JVal.jsonEqList ys xs := by
+          have := jsonEq_symm heqArr
+          simpa [JVal.jsonEq] using this
+        obtain ⟨x, hxi, hyx⟩ := jsonEqList_getElem? hsym hyi
+        have hnei1 : ¬ EvalItem inner (.arr xs) i := fun hi =>
+          hnei (ihI inner hin i heqArr hi)
+        exact ih u hu (jsonEq_symm hyx) (ha.2 xs rfl i x hxi hnei1)
+      | _ => simp [JVal.jsonEq] at heq
+    | allOf xs =>
+      rw [Accepts] at ha ⊢
+      intro x hx
+      have hlt := sizeOf_lt_of_mem hx
+      exact ih x (by simp at hs; omega) heq (ha x hx)
+    | anyOf xs =>
+      rw [Accepts] at ha ⊢
+      obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+      have hlt := sizeOf_lt_of_mem hx
+      exact ⟨⟨x, hx⟩, ih x (by simp at hs; omega) heq hxa⟩
+    | oneOf xs =>
+      rw [Accepts] at ha ⊢
+      refine countSat_congr (fun x => ?_) ha
+      have hlt := sizeOf_lt_of_mem x.2
+      exact ihIff x.1 (by simp at hs; omega) heq
+    | not s' =>
+      rw [Accepts] at ha ⊢
+      intro hb
+      exact ha (ih s' (by simp at hs; omega) (jsonEq_symm heq) hb)
+    | cond ifS thenS elseS =>
+      rw [Accepts] at ha ⊢
+      have hif : Accepts ifS v1 ↔ Accepts ifS v2 := ihIff ifS (by simp at hs; omega) heq
+      constructor
+      · intro h2 t ht
+        subst ht
+        exact ih t (by simp at hs; omega) heq (ha.1 (hif.2 h2) t rfl)
+      · intro hn2 e he
+        subst he
+        exact ih e (by simp at hs; omega) heq (ha.2 (fun h1 => hn2 (hif.1 h1)) e rfl)
+    | pattern rx =>
+      rw [Accepts] at ha ⊢
+      intro t ht
+      subst ht
+      cases v1 <;> simp only [JVal.jsonEq] at heq <;> try exact False.elim heq
+      cases heq
+      exact ha t rfl
+    | patProps pats knownKeys add =>
+      rw [Accepts] at ha ⊢
+      intro bs hbs
+      subst hbs
+      cases v1 with
+      | obj as =>
+        rcases ha as rfl with ⟨h1p, h1a⟩
+        simp only [JVal.jsonEq] at heq
+        rcases heq with ⟨_, hba⟩
+        rw [jsonEqObjSub_iff] at hba
+        constructor
+        · intro k y hky rx sub hmem hm
+          obtain ⟨x, hkx, hyx⟩ := hba k y hky
+          have hlt := sizeOf_snd_lt_of_mem hmem
+          exact ih sub (by simp at hs; omega) (jsonEq_symm hyx) (h1p k x hkx rx sub hmem hm)
+        · intro k y hky hnk hnm a haeq
+          subst haeq
+          obtain ⟨x, hkx, hyx⟩ := hba k y hky
+          exact ih a (by simp at hs; omega) (jsonEq_symm hyx) (h1a k x hkx hnk hnm a rfl)
+      | _ => simp [JVal.jsonEq] at heq
+    | atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch =>
+      rw [Accepts] at ha ⊢
+      rcases ha with ⟨hsc, hmult, henum, harr, hobj⟩
+      refine ⟨scalarAccepts_jsonEq heq hsc, ?_, ?_, ?_, ?_⟩
+      · intro q hq
+        subst hq
+        cases v1 <;> simp only [JVal.jsonEq] at heq <;> try exact False.elim heq
+        cases heq
+        exact hmult q rfl
+      · intro es hes
+        obtain ⟨e, he, hve⟩ := henum es hes
+        exact ⟨e, he, jsonEq_trans _ _ _ (jsonEq_symm heq) hve⟩
+      · intro ys hys
+        subst hys
+        cases v1 with
+        | arr xs =>
+          rcases harr xs rfl with ⟨hpref, hitems, huniq, hcont⟩
+          simp only [JVal.jsonEq] at heq
+          have hsym : JVal.jsonEqList ys xs := by
+            have := jsonEq_symm (a := .arr xs) (b := .arr ys) (by simpa [JVal.jsonEq] using heq)
+            simpa [JVal.jsonEq] using this
+          refine ⟨?_, ?_, ?_, ?_⟩
+          · intro i s' hpi y hyi
+            obtain ⟨x, hxi, hyx⟩ := jsonEqList_getElem? hsym hyi
+            have hlt := sizeOf_lt_of_mem (List.mem_of_getElem? hpi)
+            exact ih s' (by simp at hs; omega) (jsonEq_symm hyx) (hpref i s' hpi x hxi)
+          · intro s' his i y hge hyi
+            subst his
+            obtain ⟨x, hxi, hyx⟩ := jsonEqList_getElem? hsym hyi
+            exact ih s' (by simp at hs; omega) (jsonEq_symm hyx) (hitems s' rfl i x hge hxi)
+          · intro hu; exact jsonEqList_allUnique heq (huniq hu)
+          · intro cs lo hi hcs
+            subst hcs
+            obtain ⟨m, hcnt, hok⟩ := hcont cs lo hi rfl
+            refine ⟨m, jsonEqList_countSat (fun x y hxy => ?_) heq hcnt, hok⟩
+            exact ihIff cs (by simp at hs; omega) hxy
+        | _ => simp [JVal.jsonEq] at heq
+      · intro bs hbs
+        subst hbs
+        cases v1 with
+        | obj as =>
+          rcases hobj as rfl with ⟨hreq, hprops, hadd, hlen, hpnames, hdepReq, hdepSch⟩
+          have heqObj : JVal.jsonEq (.obj as) (.obj bs) := heq
+          simp only [JVal.jsonEq] at heq
+          rcases heq with ⟨hab, hba⟩
+          rw [jsonEqObjSub_iff] at hab hba
+          have hkeys : ∀ k, k ∈ as.map Prod.fst ↔ k ∈ bs.map Prod.fst := fun k => by
+            simp only [List.mem_map, Prod.exists]
+            constructor
+            · rintro ⟨k', x, hkx, rfl⟩
+              obtain ⟨y, hky, _⟩ := hab k' x hkx
+              exact ⟨k', y, hky, rfl⟩
+            · rintro ⟨k', y, hky, rfl⟩
+              obtain ⟨x, hkx, _⟩ := hba k' y hky
+              exact ⟨k', x, hkx, rfl⟩
+          refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+          · intro k hk
+            obtain ⟨x, hkx⟩ := hreq k hk
+            obtain ⟨y, hky, _⟩ := hab k x hkx
+            exact ⟨y, hky⟩
+          · intro k y hky s' hlu
+            obtain ⟨x, hkx, hyx⟩ := hba k y hky
+            have hlt := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some hlu)
+            exact ih s' (by simp at hs; omega) (jsonEq_symm hyx) (hprops k x hkx s' hlu)
+          · intro k y hky hlu s' haddEq
+            subst haddEq
+            obtain ⟨x, hkx, hyx⟩ := hba k y hky
+            exact ih s' (by simp at hs; omega) (jsonEq_symm hyx) (hadd k x hkx hlu s' rfl)
+          · rw [← eraseDups_length_eq_of_mem_iff hkeys]; exact hlen
+          · intro ps hps k y hky
+            subst hps
+            obtain ⟨x, hkx, _⟩ := hba k y hky
+            exact hpnames ps rfl k x hkx
+          · intro k rs hmem ⟨y, hky⟩ r hr
+            obtain ⟨x, hkx, _⟩ := hba k y hky
+            obtain ⟨x', hrx'⟩ := hdepReq k rs hmem ⟨x, hkx⟩ r hr
+            obtain ⟨y', hry', _⟩ := hab r x' hrx'
+            exact ⟨y', hry'⟩
+          · intro k ds hmem ⟨y, hky⟩
+            obtain ⟨x, hkx, _⟩ := hba k y hky
+            have hlt := sizeOf_snd_lt_of_mem hmem
+            exact ih ds (by simp at hs; omega) heqObj (hdepSch k ds hmem ⟨x, hkx⟩)
+        | _ => simp [JVal.jsonEq] at heq
+    case refine_2 =>
+      intro v1 v2 k heq hp
+      cases s with
+      | atom _ _ _ _ _ _ _ props _ add _ _ _ _ depSch =>
+        rw [EvalProp] at hp ⊢
+        rcases hp with h1 | h2 | ⟨as, has, ⟨⟨dk, ds⟩, hmem⟩, ⟨x, hkx⟩, hva, hep⟩
+        · exact Or.inl h1
+        · exact Or.inr (Or.inl h2)
+        · subst has
+          cases v2 with
+          | obj bs =>
+            have heqObj : JVal.jsonEq (.obj as) (.obj bs) := heq
+            simp only [JVal.jsonEq] at heq
+            rcases heq with ⟨hab, _⟩
+            rw [jsonEqObjSub_iff] at hab
+            obtain ⟨y, hky, _⟩ := hab dk x hkx
+            have hsz : sizeOf ds ≤ n := by have := sizeOf_snd_lt_of_mem hmem; simp at hs; omega
+            exact Or.inr (Or.inr ⟨bs, rfl, ⟨(dk, ds), hmem⟩, ⟨y, hky⟩,
+              ih ds hsz heqObj hva, ihP ds hsz k heqObj hep⟩)
+          | _ => simp [JVal.jsonEq] at heq
+      | allOf xs | anyOf xs | oneOf xs =>
+        rw [EvalProp] at hp ⊢
+        obtain ⟨⟨x, hx⟩, hva, hep⟩ := hp
+        have hsz : sizeOf x ≤ n := by have := sizeOf_lt_of_mem hx; simp at hs; omega
+        exact ⟨⟨x, hx⟩, ih x hsz heq hva, ihP x hsz k heq hep⟩
+      | not _ => simp [EvalProp] at hp ⊢
+      | cond ifS thenS elseS =>
+        have hif : sizeOf ifS ≤ n := by simp at hs; omega
+        have hifIff := ihIff ifS hif heq
+        rw [EvalProp.eq_def] at hp ⊢
+        rcases hp with ⟨h1, h2 | h3⟩ | ⟨h1, h2⟩
+        · exact Or.inl ⟨hifIff.1 h1, Or.inl (ihP ifS hif k heq h2)⟩
+        · refine Or.inl ⟨hifIff.1 h1, Or.inr ?_⟩
+          cases thenS with
+          | none => exact h3
+          | some t =>
+            have ht : sizeOf t ≤ n := by simp at hs; omega
+            exact ⟨ih t ht heq h3.1, ihP t ht k heq h3.2⟩
+        · refine Or.inr ⟨fun h => h1 (hifIff.2 h), ?_⟩
+          cases elseS with
+          | none => exact h2
+          | some e =>
+            have he : sizeOf e ≤ n := by simp at hs; omega
+            exact ⟨ih e he heq h2.1, ihP e he k heq h2.2⟩
+      | pattern _ => simp [EvalProp] at hp ⊢
+      | patProps _ _ _ => simpa [EvalProp] using hp
+      | unevalProps _ _ => simp [EvalProp]
+      | unevalItems inner _ =>
+        have hin : sizeOf inner ≤ n := by simp at hs; omega
+        rw [EvalProp] at hp ⊢
+        exact ihP inner hin k heq hp
+    case refine_3 =>
+      intro v1 v2 i heq hi
+      cases s with
+      | atom _ _ _ pref items _ cont _ _ _ _ _ _ _ _ =>
+        rw [EvalItem.eq_def] at hi ⊢
+        rcases hi with h1 | h2 | h3
+        · exact Or.inl h1
+        · exact Or.inr (Or.inl h2)
+        · refine Or.inr (Or.inr ?_)
+          cases cont with
+          | none => exact h3
+          | some c =>
+            rcases c with ⟨cs, lo, hi'⟩
+            obtain ⟨xs, hxs, x, hxi, hcs⟩ := h3
+            subst hxs
+            cases v2 with
+            | arr ys =>
+              simp only [JVal.jsonEq] at heq
+              obtain ⟨y, hyi, hxy⟩ := jsonEqList_getElem? heq hxi
+              have hsz : sizeOf cs ≤ n := by simp at hs; omega
+              exact ⟨ys, rfl, y, hyi, ih cs hsz hxy hcs⟩
+            | _ => simp [JVal.jsonEq] at heq
+      | allOf xs | anyOf xs | oneOf xs =>
+        rw [EvalItem] at hi ⊢
+        obtain ⟨⟨x, hx⟩, hva, hei⟩ := hi
+        have hsz : sizeOf x ≤ n := by have := sizeOf_lt_of_mem hx; simp at hs; omega
+        exact ⟨⟨x, hx⟩, ih x hsz heq hva, ihI x hsz i heq hei⟩
+      | not _ => simp [EvalItem] at hi ⊢
+      | cond ifS thenS elseS =>
+        have hif : sizeOf ifS ≤ n := by simp at hs; omega
+        have hifIff := ihIff ifS hif heq
+        rw [EvalItem.eq_def] at hi ⊢
+        rcases hi with ⟨h1, h2 | h3⟩ | ⟨h1, h2⟩
+        · exact Or.inl ⟨hifIff.1 h1, Or.inl (ihI ifS hif i heq h2)⟩
+        · refine Or.inl ⟨hifIff.1 h1, Or.inr ?_⟩
+          cases thenS with
+          | none => exact h3
+          | some t =>
+            have ht : sizeOf t ≤ n := by simp at hs; omega
+            exact ⟨ih t ht heq h3.1, ihI t ht i heq h3.2⟩
+        · refine Or.inr ⟨fun h => h1 (hifIff.2 h), ?_⟩
+          cases elseS with
+          | none => exact h2
+          | some e =>
+            have he : sizeOf e ≤ n := by simp at hs; omega
+            exact ⟨ih e he heq h2.1, ihI e he i heq h2.2⟩
+      | pattern _ => simp [EvalItem] at hi ⊢
+      | patProps _ _ _ => simp [EvalItem] at hi ⊢
+      | unevalProps inner _ =>
+        have hin : sizeOf inner ≤ n := by simp at hs; omega
+        rw [EvalItem] at hi ⊢
+        exact ihI inner hin i heq hi
+      | unevalItems _ _ => simp [EvalItem]
+
+/-- Acceptance is invariant under JSON Schema value equality `JVal.jsonEq`
+(key-order independence for objects and structural equality for arrays/scalars). -/
+theorem Accepts_jsonEq {s : Schema} {v1 v2 : JVal} (heq : JVal.jsonEq v1 v2) :
+    Accepts s v1 ↔ Accepts s v2 :=
+  ⟨(accepts_jsonEq_aux (sizeOf s) s (Nat.le_refl _)).1 heq,
+   (accepts_jsonEq_aux (sizeOf s) s (Nat.le_refl _)).1 (jsonEq_symm heq)⟩
+
+private theorem mem_finiteCandidates?_of_accepts_aux (n : Nat) :
+    ∀ {a : Schema} {vs : List JVal} {v : JVal},
+      sizeOf a ≤ n → finiteCandidates? a = some vs → Accepts a v →
+      ∃ e ∈ vs, JVal.jsonEq v e := by
+  induction n with
+  | zero => intro a _ _ h; cases a <;> simp at h
+  | succ n ih =>
+    intro a vs v ha hf hacc
+    cases a with
+    | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
+      unfold finiteCandidates? at hf
+      rw [Accepts] at hacc
+      cases heq : b1.enum with
+      | some ps =>
+        rw [heq] at hf
+        cases hf
+        obtain ⟨p, hp, hv⟩ := hacc.1.2.2.2.2 ps heq
+        subst hv
+        exact ⟨p.toJVal, List.mem_map.2 ⟨p, hp, rfl⟩, jsonEq_refl _⟩
+      | none =>
+        rw [heq] at hf
+        exact hacc.2.2.1 vs hf
+    | allOf xs =>
+      unfold finiteCandidates? at hf
+      rw [Accepts] at hacc
+      have hgo : ∀ l : List Schema, (∀ x ∈ l, x ∈ xs) →
+          finiteCandidates?.go l = some vs → ∃ e ∈ vs, JVal.jsonEq v e := by
+        intro l hl hfg
+        induction l with
+        | nil => simp [finiteCandidates?.go] at hfg
+        | cons x rest ihL =>
+          unfold finiteCandidates?.go at hfg
+          cases hfx : finiteCandidates? x with
+          | some vs' =>
+            rw [hfx] at hfg; cases hfg
+            have hxmem : x ∈ xs := hl x (by simp)
+            have hlt := sizeOf_lt_of_mem hxmem
+            exact ih (by simp at ha; omega) hfx (hacc x hxmem)
+          | none =>
+            rw [hfx] at hfg
+            exact ihL (fun y hy => hl y (List.mem_cons_of_mem _ hy)) hfg
+      exact hgo xs (fun _ h => h) hf
+    | unevalProps inner _ =>
+      unfold finiteCandidates? at hf
+      rw [Accepts] at hacc
+      exact ih (by simp at ha; omega) hf hacc.1
+    | unevalItems inner _ =>
+      unfold finiteCandidates? at hf
+      rw [Accepts] at hacc
+      exact ih (by simp at ha; omega) hf hacc.1
+    | _ => simp [finiteCandidates?] at hf
+
+private theorem accepts_stripUneval : ∀ {a : Schema} {v : JVal}, Accepts a v → Accepts (stripUneval a) v
+  | .unevalProps inner _, _, h => by
+    simp only [stripUneval]
+    rw [Accepts] at h
+    exact accepts_stripUneval h.1
+  | .unevalItems inner _, _, h => by
+    simp only [stripUneval]
+    rw [Accepts] at h
+    exact accepts_stripUneval h.1
+  | .atom _ _ _ _ _ _ _ _ _ _ _ _ _ _ _, _, h => h
+  | .allOf _, _, h => h
+  | .anyOf _, _, h => h
+  | .oneOf _, _, h => h
+  | .not _, _, h => h
+  | .cond _ _ _, _, h => h
+  | .pattern _, _, h => h
+  | .patProps _ _ _, _, h => h
+
+theorem finiteEnumSubsumes_sound {a b : Schema} (h : finiteEnumSubsumes a b = true) :
     Compatible a b := by
   intro v ha
-  cases a with
-  | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
-    unfold primEnumSubsumes at h
-    cases heq : b1.enum with
-    | none => simp [heq] at h
-    | some ps =>
-      simp only [heq, List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
-      have hvalA : validate (.atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1) v = true :=
-        (validate_iff _ _).2 ha
-      rw [Accepts] at ha
-      obtain ⟨p, hp, hv⟩ := ha.1.2.2.2.2 ps heq
-      subst hv
-      rcases h p hp with hna | hvb
-      · rw [hvalA] at hna; cases hna
-      · exact (validate_iff b p.toJVal).1 hvb
-  | _ => simp [primEnumSubsumes] at h
+  unfold finiteEnumSubsumes at h
+  cases hf : finiteCandidates? a with
+  | none => simp [hf] at h
+  | some vs =>
+    rw [hf] at h
+    simp only [List.all_eq_true, Bool.or_eq_true, Bool.not_eq_true'] at h
+    obtain ⟨e, he, hve⟩ := mem_finiteCandidates?_of_accepts_aux (sizeOf a) (Nat.le_refl _) hf ha
+    have hae : Accepts a e := (Accepts_jsonEq hve).1 ha
+    have hvalA : validate a e = true := (validate_iff a e).2 hae
+    rcases h e he with hna | hvb
+    · rw [hvalA] at hna; cases hna
+    · exact (Accepts_jsonEq (jsonEq_symm hve)).1 ((validate_iff b e).1 hvb)
 
 /-- Soundness of `subsumes`: if `subsumes a b = true`, every value accepted by `a`
 is accepted by `b`. -/
@@ -1948,7 +2611,9 @@ theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b
   unfold subsumes at h
   simp only [Bool.or_eq_true] at h
   rcases h with hp | hs
-  · exact primEnumSubsumes_sound hp
-  · exact (subsumesF_sound_all (a.nodeCount + b.nodeCount + 32)).2.2 a b hs
+  · exact finiteEnumSubsumes_sound hp
+  · intro v ha
+    exact (subsumesF_sound_all (a.nodeCount + b.nodeCount + 32)).2.2 (stripUneval a) b hs v
+      (accepts_stripUneval ha)
 
 end SchemaFits

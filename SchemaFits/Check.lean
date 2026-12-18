@@ -362,6 +362,12 @@ def samplePool (fuel : Nat) (s : Schema) : List JVal :=
             let k := freshKey knownKeys
             ((samplePool fuel a).take 2).map fun v => JVal.obj [(k, v)]
         [.obj []] ++ fromPats ++ fromAdd ++ [.null]
+      | .unevalProps inner u =>
+        (samplePool fuel inner) ++
+        ((samplePool fuel u).take 3).map (fun v => JVal.obj [("__uneval", v)])
+      | .unevalItems inner u =>
+        (samplePool fuel inner) ++
+        ((samplePool fuel u).take 3).map (fun v => JVal.arr [v])
       | .atom base mult enumAny pref items uniq cont props req add minP _maxP pnames depReq depSch =>
         let fromEnum := match enumAny with | some es => es | none => []
         let sc := scalarSamples base mult
@@ -542,6 +548,29 @@ def candidatesFuel (fuel : Nat) (a b : Schema) : List JVal :=
           let vs := (samplePool (min fuel 3) s1).take 2
           ks.flatMap fun k => vs.map fun v => JVal.obj [(k, v)]
         [.obj []] ++ fromPats1 ++ [.null, .bool true, .num 0, .str "a", .arr []]
+      | .unevalProps inner1 _, b2 =>
+        candidatesFuel fuel inner1 b2 ++ samplePool (min fuel 3) inner1
+      | a1, .unevalProps inner2 u2 =>
+        let baseCands := candidatesFuel fuel a1 inner2 ++ samplePool (min fuel 3) a1
+        let badVals := ((candidatesFuel fuel Schema.top u2).filter (IsWitness Schema.top u2)).take 3
+        let extraObjs := baseCands.flatMap fun
+          | .obj kvs =>
+            let fk := freshKey (kvs.map Prod.fst)
+            (badVals ++ [JVal.null, JVal.bool true, JVal.num 0, JVal.str "a"]).map fun bv =>
+              JVal.obj (kvs ++ [(fk, bv)])
+          | _ => []
+        baseCands ++ extraObjs
+      | .unevalItems inner1 _, b2 =>
+        candidatesFuel fuel inner1 b2 ++ samplePool (min fuel 3) inner1
+      | a1, .unevalItems inner2 u2 =>
+        let baseCands := candidatesFuel fuel a1 inner2 ++ samplePool (min fuel 3) a1
+        let badVals := ((candidatesFuel fuel Schema.top u2).filter (IsWitness Schema.top u2)).take 3
+        let extraArrs := baseCands.flatMap fun
+          | .arr xs =>
+            (badVals ++ [JVal.null, JVal.bool true, JVal.num 0, JVal.str "a"]).map fun bv =>
+              JVal.arr (xs ++ [bv])
+          | _ => []
+        baseCands ++ extraArrs
       | .atom b1 m1 e1 p1 i1 u1 _c1 pr1 r1 a1 min1 max1 pn1 dr1 _ds1,
         .atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 _min2 max2 pn2 dr2 ds2 =>
         let scDiff := scalarDiffCandidates b1 b2 m1 m2

@@ -67,6 +67,43 @@ def loadSchema (label text : String) : Except String (Schema × Array String) :=
       | .ok r => pure r
       | .error e => throw s!"{label}: invalid schema: {e}"
 
+/-- Parse one JSON instance document for direct `validate` execution. -/
+def loadInstance (label text : String) : Except String (JVal × Array String) := do
+  match JsonFront.sanitizeExtremeExponents text with
+  | some sanitized =>
+    match Json.parse sanitized with
+    | .ok _ =>
+      pure (.null, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
+    | .error e => throw s!"{label}: invalid JSON: {e}"
+  | none =>
+    let j ← match Json.parse text with
+      | .ok j => pure j
+      | .error e => throw s!"{label}: invalid JSON: {e}"
+    if JsonFront.jsonDepthExceeded maxDepth j then
+      pure (.null, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+    else
+      match (JsonFront.parseJValP "#" j).run {} with
+      | .ok (v, st) => pure (v, st.unsupported)
+      | .error e => throw s!"{label}: invalid instance: {e}"
+
+/-- Directly translate `schemaText` and `instanceText` and run the verified
+executable validator `SchemaFits.validate` (bypassing `subsumes` and `check`).
+Returns `.compatible` (exit 0) when valid, `.incompatible` (exit 1) when
+invalid, `.unknown` (exit 2) when unsupported, and `.error` (exit 3) on syntax
+or schema errors. -/
+def runValidate (schemaText instanceText : String) : Outcome :=
+  match loadSchema "schema" schemaText, loadInstance "instance" instanceText with
+  | .error e, _ => { status := .error, message := e }
+  | _, .error e => { status := .error, message := e }
+  | .ok (s, us), .ok (v, ui) =>
+    if !us.isEmpty || !ui.isEmpty then
+      { status := .unknown, unsupportedOld := ui, unsupportedNew := us,
+        message := "schema or instance uses features outside the supported subset" }
+    else if validate s v then
+      { status := .compatible, message := "instance is valid under the schema" }
+    else
+      { status := .incompatible, message := "instance is invalid under the schema" }
+
 /-- Run the check on two schema documents given as text. -/
 def runCheck (oldText newText : String) : Outcome :=
   match loadSchema "old" oldText, loadSchema "new" newText with

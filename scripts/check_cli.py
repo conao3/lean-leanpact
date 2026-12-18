@@ -243,6 +243,34 @@ PAIRS = [
     (False, {"enum": []}),
     ({"$defs": {"pos": {"$anchor": "pos", "type": "integer", "minimum": 1}}, "$ref": "#pos"},
      {"type": "integer", "minimum": 0}),
+    # Array/object const & enum key-order invariance
+    ({"const": {"a": 1, "b": [2, 3]}}, {"const": {"b": [2, 3], "a": 1}}),
+    ({"const": {"a": 1, "b": 2}}, {"enum": [{"b": 2, "a": 1}, {"c": 3}]}),
+    # unevaluatedProperties and unevaluatedItems with composition
+    ({"const": {"a": 1, "b": "hi"}},
+     {"allOf": [{"properties": {"a": {"type": "integer"}}},
+                {"properties": {"b": {"type": "string"}}}],
+      "unevaluatedProperties": False}),
+    ({"const": {"a": 1, "extra": True}},
+     {"allOf": [{"properties": {"a": {"type": "integer"}}}],
+      "unevaluatedProperties": False}),
+    ({"const": [1, "x", True]},
+     {"prefixItems": [{"type": "integer"}],
+      "allOf": [{"contains": {"type": "string"}}],
+      "unevaluatedItems": {"type": "boolean"}}),
+    ({"const": [1, "x", 99]},
+     {"prefixItems": [{"type": "integer"}],
+      "allOf": [{"contains": {"type": "string"}}],
+      "unevaluatedItems": {"type": "boolean"}}),
+    # In-document $id resource resolution
+    ({"const": 42},
+     {"$id": "https://example.com/root",
+      "$defs": {"sub": {"$id": "sub.json", "type": "integer"}},
+      "$ref": "sub.json"}),
+    ({"const": "nope"},
+     {"$id": "https://example.com/root",
+      "$defs": {"sub": {"$id": "sub.json", "type": "integer"}},
+      "$ref": "sub.json"}),
 ]
 
 
@@ -289,8 +317,15 @@ def check_errors(binary):
         fail("--json error output")
     code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unevaluated.json"), ex)
     out = json.loads(stdout)
-    if code != 2 or out.get("unsupported", {}).get("old") != ["#/unevaluatedProperties"]:
-        fail(f"unsupported keyword report: {out!r}")
+    if code != 1 or out["result"] != "incompatible" or out.get("counterexample") != {}:
+        fail(f"unevaluated.json check: {out!r}")
+    with tempfile.TemporaryDirectory() as td:
+        dyn = pathlib.Path(td) / "dyn.json"
+        dyn.write_text(json.dumps({"$dynamicRef": "#meta"}))
+        code, stdout, _ = run(binary, "check", "--json", str(dyn), ex)
+        out = json.loads(stdout)
+        if code != 2 or out.get("unsupported", {}).get("old") != ["#/$dynamicRef"]:
+            fail(f"unsupported keyword report: {out!r}")
     code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unsupported-regex.json"), ex)
     out = json.loads(stdout)
     if code != 2 or out["result"] != "unknown":

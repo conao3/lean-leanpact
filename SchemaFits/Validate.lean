@@ -96,78 +96,160 @@ def checkPrefixB (f : Schema → JVal → Bool) : List Schema → List JVal → 
   | _, [] => true
   | s :: ss, x :: xs => f s x && checkPrefixB f ss xs
 
-/-- Executable validator for a schema. -/
-def validate : Schema → JVal → Bool
-  | .atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch, v =>
-    scalarB base v &&
-    (match v with | .num q => multipleOfB mult q | _ => true) &&
-    (match enumAny with | none => true | some es => es.any (JVal.jsonEqB v)) &&
-    (match v with
-     | .arr xs =>
-       (pref.attach.zipIdx.all fun (⟨s, _h⟩, i) =>
-         match xs[i]? with | none => true | some x => validate s x) &&
-       (match items with
-        | none => true
-        | some s => (xs.drop pref.length).all (validate s)) &&
-       (if uniq then allUniqueJsonB xs else true) &&
-       (match cont with
-        | none => true
-        | some (cs, lo, hi) => lenB (some lo) hi (xs.countP (validate cs)))
-     | _ => true) &&
-    (match v with
-     | .obj kvs =>
-       req.all (fun k => kvs.any (fun p => p.1 == k)) &&
-       kvs.all (fun (k, x) =>
-         match _h : props.lookup k with
-         | some s => validate s x
-         | none =>
-           match add with
-           | some s => validate s x
-           | none => true) &&
-       lenB minP maxP (kvs.map Prod.fst).eraseDups.length &&
-       (match pnames with
-        | none => true
-        | some ps => kvs.all (fun (k, _) => validate ps (.str k))) &&
-       depReq.all (fun (k, rs) =>
-         if kvs.any (fun p => p.1 == k) then
-           rs.all (fun r => kvs.any (fun p => p.1 == r))
-         else true) &&
-       depSch.attach.all (fun ⟨(k, ds), _h⟩ =>
-         if kvs.any (fun p => p.1 == k) then validate ds (.obj kvs) else true)
-     | _ => true)
-  | .allOf xs, v => xs.attach.all (fun ⟨s, _h⟩ => validate s v)
-  | .anyOf xs, v => xs.attach.any (fun ⟨s, _h⟩ => validate s v)
-  | .oneOf xs, v => xs.attach.countP (fun ⟨s, _h⟩ => validate s v) == 1
-  | .not s, v => !validate s v
-  | .cond ifS thenS elseS, v =>
-    if validate ifS v then
-      match thenS with | none => true | some t => validate t v
-    else
-      match elseS with | none => true | some e => validate e v
-  | .pattern rx, v =>
-    match v with
-    | .str t => rx.matchesB t
-    | _ => true
-  | .patProps pats knownKeys add, v =>
-    match v with
-    | .obj kvs =>
-      kvs.all (fun (k, x) =>
-        pats.attach.all (fun ⟨(rx, s), _h⟩ => !rx.matchesB k || validate s x)) &&
-      (match add with
-       | none => true
-       | some a =>
+mutual
+  /-- Executable validator for a schema. -/
+  def validate : Schema → JVal → Bool
+    | .atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch, v =>
+      scalarB base v &&
+      (match v with | .num q => multipleOfB mult q | _ => true) &&
+      (match enumAny with | none => true | some es => es.any (JVal.jsonEqB v)) &&
+      (match v with
+       | .arr xs =>
+         (pref.attach.zipIdx.all fun (⟨s, _h⟩, i) =>
+           match xs[i]? with | none => true | some x => validate s x) &&
+         (match items with
+          | none => true
+          | some s => (xs.drop pref.length).all (validate s)) &&
+         (if uniq then allUniqueJsonB xs else true) &&
+         (match cont with
+          | none => true
+          | some (cs, lo, hi) => lenB (some lo) hi (xs.countP (validate cs)))
+       | _ => true) &&
+      (match v with
+       | .obj kvs =>
+         req.all (fun k => kvs.any (fun p => p.1 == k)) &&
          kvs.all (fun (k, x) =>
-           if knownKeys.contains k || pats.any (fun (rx, _) => rx.matchesB k) then true
-           else validate a x))
-    | _ => true
-termination_by s _ => sizeOf s
-decreasing_by
-  all_goals
-    first
-    | (have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some _h); simp; omega)
-    | (have := sizeOf_snd_lt_of_mem _h; simp; omega)
-    | (have := sizeOf_lt_of_mem _h; simp; omega)
-    | (simp; try omega)
+           match _h : props.lookup k with
+           | some s => validate s x
+           | none =>
+             match add with
+             | some s => validate s x
+             | none => true) &&
+         lenB minP maxP (kvs.map Prod.fst).eraseDups.length &&
+         (match pnames with
+          | none => true
+          | some ps => kvs.all (fun (k, _) => validate ps (.str k))) &&
+         depReq.all (fun (k, rs) =>
+           if kvs.any (fun p => p.1 == k) then
+             rs.all (fun r => kvs.any (fun p => p.1 == r))
+           else true) &&
+         depSch.attach.all (fun ⟨(k, ds), _h⟩ =>
+           if kvs.any (fun p => p.1 == k) then validate ds (.obj kvs) else true)
+       | _ => true)
+    | .allOf xs, v => xs.attach.all (fun ⟨s, _h⟩ => validate s v)
+    | .anyOf xs, v => xs.attach.any (fun ⟨s, _h⟩ => validate s v)
+    | .oneOf xs, v => xs.attach.countP (fun ⟨s, _h⟩ => validate s v) == 1
+    | .not s, v => !validate s v
+    | .cond ifS thenS elseS, v =>
+      if validate ifS v then
+        match thenS with | none => true | some t => validate t v
+      else
+        match elseS with | none => true | some e => validate e v
+    | .pattern rx, v =>
+      match v with
+      | .str t => rx.matchesB t
+      | _ => true
+    | .patProps pats knownKeys add, v =>
+      match v with
+      | .obj kvs =>
+        kvs.all (fun (k, x) =>
+          pats.attach.all (fun ⟨(rx, s), _h⟩ => !rx.matchesB k || validate s x)) &&
+        (match add with
+         | none => true
+         | some a =>
+           kvs.all (fun (k, x) =>
+             if knownKeys.contains k || pats.any (fun (rx, _) => rx.matchesB k) then true
+             else validate a x))
+      | _ => true
+    | .unevalProps inner u, v =>
+      validate inner v &&
+      (match v with
+       | .obj kvs =>
+         kvs.all (fun (k, x) => evalPropB inner v k || validate u x)
+       | _ => true)
+    | .unevalItems inner u, v =>
+      validate inner v &&
+      (match v with
+       | .arr xs =>
+         xs.zipIdx.all (fun (x, i) => evalItemB inner v i || validate u x)
+       | _ => true)
+  termination_by s _ => sizeOf s
+  decreasing_by
+    all_goals
+      first
+      | (have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some _h); simp; omega)
+      | (have := sizeOf_snd_lt_of_mem _h; simp; omega)
+      | (have := sizeOf_lt_of_mem _h; simp; omega)
+      | (simp; try omega)
+
+  /-- Executable property-evaluation annotation checker matching `EvalProp`. -/
+  def evalPropB : Schema → JVal → String → Bool
+    | .atom _ _ _ _ _ _ _ props _ add _ _ _ _ depSch, v, k =>
+      (props.lookup k).isSome ||
+      add.isSome ||
+      (match v with
+       | .obj kvs =>
+         depSch.attach.any (fun ⟨(dk, ds), _h⟩ =>
+           kvs.any (fun p => p.1 == dk) && validate ds v && evalPropB ds v k)
+       | _ => false)
+    | .allOf xs, v, k => xs.attach.any (fun ⟨s, _h⟩ => validate s v && evalPropB s v k)
+    | .anyOf xs, v, k => xs.attach.any (fun ⟨s, _h⟩ => validate s v && evalPropB s v k)
+    | .oneOf xs, v, k => xs.attach.any (fun ⟨s, _h⟩ => validate s v && evalPropB s v k)
+    | .not _, _, _ => false
+    | .cond ifS thenS elseS, v, k =>
+      if validate ifS v then
+        evalPropB ifS v k ||
+        (match thenS with | some t => validate t v && evalPropB t v k | none => false)
+      else
+        match elseS with | some e => validate e v && evalPropB e v k | none => false
+    | .pattern _, _, _ => false
+    | .patProps pats _ add, _, k =>
+      add.isSome || pats.any (fun (rx, _) => rx.matchesB k)
+    | .unevalProps _ _, _, _ => true
+    | .unevalItems inner _, v, k => evalPropB inner v k
+  termination_by s _ _ => sizeOf s
+  decreasing_by
+    all_goals
+      first
+      | (have := sizeOf_snd_lt_of_mem _h; simp; omega)
+      | (have := sizeOf_lt_of_mem _h; simp; omega)
+      | (simp; try omega)
+
+  /-- Executable item-evaluation annotation checker matching `EvalItem`. -/
+  def evalItemB : Schema → JVal → Nat → Bool
+    | .atom _ _ _ pref items _ cont _ _ _ _ _ _ _ _, v, i =>
+      decide (i < pref.length) ||
+      items.isSome ||
+      (match cont with
+       | some (cs, _, _) =>
+         match v with
+         | .arr xs =>
+           match xs[i]? with
+           | some x => validate cs x
+           | none => false
+         | _ => false
+       | none => false)
+    | .allOf xs, v, i => xs.attach.any (fun ⟨s, _h⟩ => validate s v && evalItemB s v i)
+    | .anyOf xs, v, i => xs.attach.any (fun ⟨s, _h⟩ => validate s v && evalItemB s v i)
+    | .oneOf xs, v, i => xs.attach.any (fun ⟨s, _h⟩ => validate s v && evalItemB s v i)
+    | .not _, _, _ => false
+    | .cond ifS thenS elseS, v, i =>
+      if validate ifS v then
+        evalItemB ifS v i ||
+        (match thenS with | some t => validate t v && evalItemB t v i | none => false)
+      else
+        match elseS with | some e => validate e v && evalItemB e v i | none => false
+    | .pattern _, _, _ => false
+    | .patProps _ _ _, _, _ => false
+    | .unevalProps inner _, v, i => evalItemB inner v i
+    | .unevalItems _ _, _, _ => true
+  termination_by s _ _ => sizeOf s
+  decreasing_by
+    all_goals
+      first
+      | (have := sizeOf_lt_of_mem _h; simp; omega)
+      | (simp; try omega)
+end
 
 /-! ## Agreement proofs -/
 
@@ -348,17 +430,78 @@ theorem countSat_iff_congr {α : Type} {P Q : α → Prop} {xs : List α} {n : N
       | cons_yes hq hr => exact CountSat.cons_yes (hx.2 hq) ((ih hrest).2 hr)
       | cons_no hnq hr => exact CountSat.cons_no (fun hp => hnq (hx.1 hp)) ((ih hrest).2 hr)
 
-theorem validate_iff (s : Schema) (v : JVal) : validate s v = true ↔ Accepts s v := by
-  suffices ∀ (fuel : Nat) (s : Schema) (v : JVal), sizeOf s ≤ fuel → (validate s v = true ↔ Accepts s v) from
-    this (sizeOf s) s v (Nat.le_refl _)
-  intro fuel
+private theorem validate_eval_iff_aux (fuel : Nat) :
+    ∀ (s : Schema), sizeOf s ≤ fuel →
+      (∀ v, validate s v = true ↔ Accepts s v) ∧
+      (∀ v k, evalPropB s v k = true ↔ EvalProp s v k) ∧
+      (∀ v i, evalItemB s v i = true ↔ EvalItem s v i) := by
   induction fuel with
   | zero =>
-    intro s _ hle
+    intro s hle
     cases s <;> simp at hle
-  | succ fuel ih =>
-    intro s v hle
-    cases s with
+  | succ fuel ihAll =>
+    have ih : ∀ s' v, sizeOf s' ≤ fuel → (validate s' v = true ↔ Accepts s' v) :=
+      fun s' v h => (ihAll s' h).1 v
+    have ihP : ∀ s' v k, sizeOf s' ≤ fuel → (evalPropB s' v k = true ↔ EvalProp s' v k) :=
+      fun s' v k h => (ihAll s' h).2.1 v k
+    have ihI : ∀ s' v i, sizeOf s' ≤ fuel → (evalItemB s' v i = true ↔ EvalItem s' v i) :=
+      fun s' v i h => (ihAll s' h).2.2 v i
+    intro s hle
+    refine ⟨?_, ?_, ?_⟩
+    case refine_1 =>
+      intro v
+      cases s with
+    | unevalProps inner u =>
+      have hin : sizeOf inner ≤ fuel := by simp at hle; omega
+      have hu : sizeOf u ≤ fuel := by simp at hle; omega
+      cases v with
+      | obj kvs =>
+        rw [validate.eq_def, Accepts]
+        simp only [Bool.and_eq_true, ih inner (.obj kvs) hin, List.all_eq_true, Bool.or_eq_true,
+          Prod.forall, ihP inner (.obj kvs) _ hin, ih u _ hu]
+        constructor
+        · rintro ⟨h1, h2⟩
+          refine ⟨h1, fun kvs' hkv k x hkx hne => ?_⟩
+          cases hkv
+          rcases h2 k x hkx with hep | hux
+          · exact False.elim (hne hep)
+          · exact hux
+        · rintro ⟨h1, h2⟩
+          refine ⟨h1, fun k x hkx => ?_⟩
+          by_cases hep : EvalProp inner (.obj kvs) k
+          · exact Or.inl hep
+          · exact Or.inr (h2 kvs rfl k x hkx hep)
+      | null | bool _ | num _ | str _ | arr _ =>
+        rw [validate.eq_def, Accepts]
+        simp [ih inner _ hin]
+    | unevalItems inner u =>
+      have hin : sizeOf inner ≤ fuel := by simp at hle; omega
+      have hu : sizeOf u ≤ fuel := by simp at hle; omega
+      cases v with
+      | arr xs =>
+        rw [validate.eq_def, Accepts]
+        simp only [Bool.and_eq_true, ih inner (.arr xs) hin, List.all_eq_true, Bool.or_eq_true,
+          Prod.forall]
+        constructor
+        · rintro ⟨h1, h2⟩
+          refine ⟨h1, fun xs' hxs i x hxi hne => ?_⟩
+          cases hxs
+          have hmem : (x, i) ∈ xs.zipIdx := by
+            rw [List.mem_zipIdx_iff_getElem?]
+            simp [hxi]
+          rcases h2 x i hmem with hei | hux
+          · exact False.elim (hne ((ihI inner (.arr xs) i hin).1 hei))
+          · exact (ih u x hu).1 hux
+        · rintro ⟨h1, h2⟩
+          refine ⟨h1, fun x i hmem => ?_⟩
+          rw [List.mem_zipIdx_iff_getElem?] at hmem
+          have hxi : xs[i]? = some x := by simpa using hmem
+          by_cases hei : EvalItem inner (.arr xs) i
+          · exact Or.inl ((ihI inner (.arr xs) i hin).2 hei)
+          · exact Or.inr ((ih u x hu).2 (h2 xs rfl i x hxi hei))
+      | null | bool _ | num _ | str _ | obj _ =>
+        rw [validate.eq_def, Accepts]
+        simp [ih inner _ hin]
     | allOf xs =>
       simp only [validate, Accepts, List.all_eq_true, List.mem_attach, true_implies, Subtype.forall]
       constructor
@@ -705,5 +848,161 @@ theorem validate_iff (s : Schema) (v : JVal) : validate s v = true ↔ Accepts s
                 have hsz : sizeOf ds ≤ fuel := by have := sizeOf_snd_lt_of_mem hmem; simp at hle; omega
                 exact (ih ds (.obj kvs) hsz).2 (h5g k ds hmem ⟨x, hx⟩)
           | _ => rfl
+    case refine_2 =>
+      intro v k
+      cases s with
+      | atom _ _ _ _ _ _ _ props _ add _ _ _ _ depSch =>
+        cases v with
+        | obj kvs =>
+          rw [evalPropB.eq_def, EvalProp]
+          simp only [Bool.or_eq_true, List.any_eq_true, List.mem_attach, true_and, Bool.and_eq_true,
+            Subtype.exists, Prod.exists, beq_iff_eq]
+          constructor
+          · rintro ((h1 | h2) | ⟨dk, ds, hmem, ⟨⟨k', y, hky, hk'⟩, hva⟩, hep⟩)
+            · exact Or.inl h1
+            · exact Or.inr (Or.inl h2)
+            · subst hk'
+              have hsz : sizeOf ds ≤ fuel := by
+                have := sizeOf_snd_lt_of_mem hmem; simp at hle; omega
+              exact Or.inr (Or.inr ⟨kvs, rfl, k', ds, hmem, ⟨y, hky⟩,
+                (ih ds (.obj kvs) hsz).1 hva, (ihP ds (.obj kvs) k hsz).1 hep⟩)
+          · rintro (h1 | h2 | ⟨kvs', hkv, dk, ds, hmem, ⟨y, hky⟩, hva, hep⟩)
+            · exact Or.inl (Or.inl h1)
+            · exact Or.inl (Or.inr h2)
+            · cases hkv
+              have hsz : sizeOf ds ≤ fuel := by
+                have := sizeOf_snd_lt_of_mem hmem; simp at hle; omega
+              exact Or.inr ⟨dk, ds, hmem, ⟨⟨dk, y, hky, rfl⟩,
+                (ih ds (.obj kvs) hsz).2 hva⟩, (ihP ds (.obj kvs) k hsz).2 hep⟩
+        | null | bool _ | num _ | str _ | arr _ =>
+          rw [evalPropB.eq_def, EvalProp]
+          simp
+      | allOf xs | anyOf xs | oneOf xs =>
+        rw [evalPropB.eq_def, EvalProp]
+        simp only [List.any_eq_true, List.mem_attach, true_and, Bool.and_eq_true, Subtype.exists]
+        constructor
+        · rintro ⟨x, hx, hva, hep⟩
+          have hsz : sizeOf x ≤ fuel := by have := sizeOf_lt_of_mem hx; simp at hle; omega
+          exact ⟨x, hx, (ih x v hsz).1 hva, (ihP x v k hsz).1 hep⟩
+        · rintro ⟨x, hx, hva, hep⟩
+          have hsz : sizeOf x ≤ fuel := by have := sizeOf_lt_of_mem hx; simp at hle; omega
+          exact ⟨x, hx, (ih x v hsz).2 hva, (ihP x v k hsz).2 hep⟩
+      | not _ => simp [evalPropB.eq_def, EvalProp]
+      | cond ifS thenS elseS =>
+        have hif : sizeOf ifS ≤ fuel := by simp at hle; omega
+        rw [evalPropB.eq_def, EvalProp.eq_def]
+        cases hv : validate ifS v with
+        | true =>
+          have hifA : Accepts ifS v := (ih ifS v hif).1 hv
+          simp only [hv, ite_true, Bool.or_eq_true, hifA, true_and, not_true, false_and, or_false,
+            ihP ifS v k hif]
+          cases thenS with
+          | none => simp
+          | some t =>
+            have ht : sizeOf t ≤ fuel := by simp at hle; omega
+            simp [Bool.and_eq_true, ih t v ht, ihP t v k ht]
+        | false =>
+          have hifN : ¬ Accepts ifS v := fun h => by rw [(ih ifS v hif).2 h] at hv; cases hv
+          simp only [hv, Bool.false_eq_true, ite_false, hifN, false_and, not_false_eq_true, true_and,
+            false_or]
+          cases elseS with
+          | none => simp
+          | some e =>
+            have he : sizeOf e ≤ fuel := by simp at hle; omega
+            simp [Bool.and_eq_true, ih e v he, ihP e v k he]
+      | pattern _ => simp [evalPropB.eq_def, EvalProp]
+      | patProps pats _ add =>
+        rw [evalPropB.eq_def, EvalProp]
+        simp only [Bool.or_eq_true, List.any_eq_true, Prod.exists]
+        constructor
+        · rintro (h1 | ⟨rx, sub, hmem, hm⟩)
+          · exact Or.inl h1
+          · exact Or.inr ⟨rx, sub, hmem, (Regex.matchesB_iff rx k).1 hm⟩
+        · rintro (h1 | ⟨rx, sub, hmem, hm⟩)
+          · exact Or.inl h1
+          · exact Or.inr ⟨rx, sub, hmem, (Regex.matchesB_iff rx k).2 hm⟩
+      | unevalProps _ _ => simp [evalPropB.eq_def, EvalProp]
+      | unevalItems inner _ =>
+        have hin : sizeOf inner ≤ fuel := by simp at hle; omega
+        rw [evalPropB.eq_def, EvalProp]
+        exact ihP inner v k hin
+    case refine_3 =>
+      intro v i
+      cases s with
+      | atom _ _ _ pref items _ cont _ _ _ _ _ _ _ _ =>
+        rw [evalItemB.eq_def, EvalItem.eq_def]
+        simp only [Bool.or_eq_true, decide_eq_true_eq]
+        cases cont with
+        | none => simp
+        | some c =>
+          rcases c with ⟨cs, lo, hi⟩
+          have hcs : sizeOf cs ≤ fuel := by simp at hle; omega
+          cases v with
+          | arr xs =>
+            cases hxi : xs[i]? with
+            | none => simp [hxi]
+            | some x =>
+              simp only [hxi, ih cs x hcs]
+              constructor
+              · rintro ((h1 | h2) | h3)
+                · exact Or.inl h1
+                · exact Or.inr (Or.inl h2)
+                · exact Or.inr (Or.inr ⟨xs, rfl, x, hxi, h3⟩)
+              · rintro (h1 | h2 | ⟨xs', hxs, x', hxi', h3⟩)
+                · exact Or.inl (Or.inl h1)
+                · exact Or.inl (Or.inr h2)
+                · cases hxs; rw [hxi] at hxi'; cases hxi'; exact Or.inr h3
+          | null | bool _ | num _ | str _ | obj _ => simp
+      | allOf xs | anyOf xs | oneOf xs =>
+        rw [evalItemB.eq_def, EvalItem]
+        simp only [List.any_eq_true, List.mem_attach, true_and, Bool.and_eq_true, Subtype.exists]
+        constructor
+        · rintro ⟨x, hx, hva, hei⟩
+          have hsz : sizeOf x ≤ fuel := by have := sizeOf_lt_of_mem hx; simp at hle; omega
+          exact ⟨x, hx, (ih x v hsz).1 hva, (ihI x v i hsz).1 hei⟩
+        · rintro ⟨x, hx, hva, hei⟩
+          have hsz : sizeOf x ≤ fuel := by have := sizeOf_lt_of_mem hx; simp at hle; omega
+          exact ⟨x, hx, (ih x v hsz).2 hva, (ihI x v i hsz).2 hei⟩
+      | not _ => simp [evalItemB.eq_def, EvalItem]
+      | cond ifS thenS elseS =>
+        have hif : sizeOf ifS ≤ fuel := by simp at hle; omega
+        rw [evalItemB.eq_def, EvalItem.eq_def]
+        cases hv : validate ifS v with
+        | true =>
+          have hifA : Accepts ifS v := (ih ifS v hif).1 hv
+          simp only [hv, ite_true, Bool.or_eq_true, hifA, true_and, not_true, false_and, or_false,
+            ihI ifS v i hif]
+          cases thenS with
+          | none => simp
+          | some t =>
+            have ht : sizeOf t ≤ fuel := by simp at hle; omega
+            simp [Bool.and_eq_true, ih t v ht, ihI t v i ht]
+        | false =>
+          have hifN : ¬ Accepts ifS v := fun h => by rw [(ih ifS v hif).2 h] at hv; cases hv
+          simp only [hv, Bool.false_eq_true, ite_false, hifN, false_and, not_false_eq_true, true_and,
+            false_or]
+          cases elseS with
+          | none => simp
+          | some e =>
+            have he : sizeOf e ≤ fuel := by simp at hle; omega
+            simp [Bool.and_eq_true, ih e v he, ihI e v i he]
+      | pattern _ => simp [evalItemB.eq_def, EvalItem]
+      | patProps _ _ _ => simp [evalItemB.eq_def, EvalItem]
+      | unevalProps inner _ =>
+        have hin : sizeOf inner ≤ fuel := by simp at hle; omega
+        rw [evalItemB.eq_def, EvalItem]
+        exact ihI inner v i hin
+      | unevalItems _ _ => simp [evalItemB.eq_def, EvalItem]
+
+theorem validate_iff (s : Schema) (v : JVal) : validate s v = true ↔ Accepts s v :=
+  (validate_eval_iff_aux (sizeOf s) s (Nat.le_refl _)).1 v
+
+theorem evalPropB_iff (s : Schema) (v : JVal) (k : String) :
+    evalPropB s v k = true ↔ EvalProp s v k :=
+  (validate_eval_iff_aux (sizeOf s) s (Nat.le_refl _)).2.1 v k
+
+theorem evalItemB_iff (s : Schema) (v : JVal) (i : Nat) :
+    evalItemB s v i = true ↔ EvalItem s v i :=
+  (validate_eval_iff_aux (sizeOf s) s (Nat.le_refl _)).2.2 v i
 
 end SchemaFits

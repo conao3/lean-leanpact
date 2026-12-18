@@ -8,7 +8,7 @@
   {"old": "user-v1.json", "new": "user-v2-closed.json", "result": "incompatible", "counterexample": {"extra": null, "id": 1}},
   {"old": "user-v2-closed.json", "new": "user-v1.json", "result": "compatible"},
   {"old": "pattern.json", "new": "user-v1.json", "result": "incompatible"},
-  {"old": "unevaluated.json", "new": "user-v1.json", "result": "unknown"},
+  {"old": "unevaluated.json", "new": "user-v1.json", "result": "incompatible", "counterexample": {}},
   {"old": "unsupported-regex.json", "new": "user-v1.json", "result": "unknown"},
   {"old": "invalid.json", "new": "user-v1.json", "result": "error"}
 ]

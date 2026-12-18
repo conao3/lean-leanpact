@@ -80,7 +80,10 @@
 'SchemaFits.countSat_one_of_unique' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.mem_of_countSat_pos' depends on axioms: [propext]
 'SchemaFits.subsumesF_sound_all' depends on axioms: [propext, Classical.choice, Quot.sound]
-'SchemaFits.primEnumSubsumes_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SchemaFits.jsonEq_refl' depends on axioms: [propext, Quot.sound]
+'SchemaFits.jsonEq_symm' depends on axioms: [propext, Quot.sound]
+'SchemaFits.Accepts_jsonEq' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SchemaFits.finiteEnumSubsumes_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.subsumes_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.lowerB_iff' depends on axioms: [propext]
 'SchemaFits.upperB_iff' depends on axioms: [propext]
@@ -93,3 +96,5 @@
 'SchemaFits.countP_eq_iff_countSat' depends on axioms: [propext, Classical.choice, Quot.sound]
 'SchemaFits.countSat_iff_congr' does not depend on any axioms
 'SchemaFits.validate_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SchemaFits.evalPropB_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'SchemaFits.evalItemB_iff' depends on axioms: [propext, Classical.choice, Quot.sound]

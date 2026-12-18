@@ -195,6 +195,8 @@ inductive Schema where
   | cond (ifS : Schema) (thenS : Option Schema) (elseS : Option Schema)
   | pattern (rx : Regex)
   | patProps (pats : List (Regex × Schema)) (knownKeys : List String) (additional : Option Schema)
+  | unevalProps (inner : Schema) (u : Schema)
+  | unevalItems (inner : Schema) (u : Schema)
   deriving Repr
 
 /-- Convenience constructor for an atomic schema with default empty constraints. -/
@@ -321,54 +323,124 @@ theorem sizeOf_snd_lt_of_mem {α β : Type} [SizeOf α] [SizeOf β] {a : α} {b 
   have h2 : sizeOf b < sizeOf (a, b) := by simp; omega
   omega
 
-/-- A schema accepts a JSON value. Defined purely logically by structural
-recursion on `Schema`, independently of `validate` and `check`. -/
-def Accepts : Schema → JVal → Prop
-  | .atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch, v =>
-    ScalarAccepts base v ∧
-    (∀ q, v = .num q → MultipleOfOk mult q) ∧
-    (∀ es, enumAny = some es → ∃ e ∈ es, JVal.jsonEq v e) ∧
-    (∀ xs, v = .arr xs →
-      (∀ (i : Nat) s, (h : pref[i]? = some s) → ∀ x, xs[i]? = some x → Accepts s x) ∧
-      (∀ s, (h : items = some s) → ∀ (i : Nat) x, pref.length ≤ i → xs[i]? = some x → Accepts s x) ∧
-      (uniq = true → AllUniqueJson xs) ∧
-      (∀ cs lo hi, (h : cont = some (cs, lo, hi)) →
-        ∃ n, CountSat (Accepts cs) xs n ∧ LenOk (some lo) hi n)) ∧
-    (∀ kvs, v = .obj kvs →
-      (∀ k ∈ req, ∃ x, (k, x) ∈ kvs) ∧
-      (∀ k x, (k, x) ∈ kvs → ∀ s, (h : props.lookup k = some s) → Accepts s x) ∧
-      (∀ k x, (k, x) ∈ kvs → props.lookup k = none → ∀ s, (h : add = some s) → Accepts s x) ∧
-      LenOk minP maxP (kvs.map Prod.fst).eraseDups.length ∧
-      (∀ ps, (h : pnames = some ps) → ∀ k x, (k, x) ∈ kvs → Accepts ps (.str k)) ∧
-      (∀ k rs, (k, rs) ∈ depReq → (∃ x, (k, x) ∈ kvs) → ∀ r ∈ rs, ∃ y, (r, y) ∈ kvs) ∧
-      (∀ k ds, (h : (k, ds) ∈ depSch) → (∃ x, (k, x) ∈ kvs) → Accepts ds (.obj kvs)))
-  | .allOf xs, v => ∀ s, (h : s ∈ xs) → Accepts s v
-  | .anyOf xs, v => ∃ s : { x // x ∈ xs }, Accepts s.1 v
-  | .oneOf xs, v => CountSat (fun s : { x // x ∈ xs } => Accepts s.1 v) xs.attach 1
-  | .not s, v => ¬ Accepts s v
-  | .cond ifS thenS elseS, v =>
-    (Accepts ifS v → ∀ t, (h : thenS = some t) → Accepts t v) ∧
-    (¬ Accepts ifS v → ∀ e, (h : elseS = some e) → Accepts e v)
-  | .pattern rx, v =>
-    ∀ t, v = .str t → rx.Matches t.toList
-  | .patProps pats knownKeys add, v =>
-    ∀ kvs, v = .obj kvs →
-      (∀ k x, (k, x) ∈ kvs → ∀ rx s, (h : (rx, s) ∈ pats) → rx.Matches k.toList → Accepts s x) ∧
-      (∀ k x, (k, x) ∈ kvs → k ∉ knownKeys →
-        (∀ rx s, (rx, s) ∈ pats → ¬ rx.Matches k.toList) →
-        ∀ a, (h : add = some a) → Accepts a x)
-termination_by s _ => sizeOf s
-decreasing_by
-  all_goals
-    first
-    | (have := sizeOf_lt_of_mem (List.mem_of_getElem? h); simp; omega)
-    | (have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some h); simp; omega)
-    | (have := sizeOf_snd_lt_of_mem h; simp; omega)
-    | (have := sizeOf_lt_of_mem h; simp; omega)
-    | (have := sizeOf_lt_of_mem ‹_›; simp; omega)
-    | (have := sizeOf_lt_of_mem s.2; simp; omega)
-    | (subst h; simp; try omega)
-    | (simp; try omega)
+mutual
+  /-- A schema accepts a JSON value. Defined purely logically by structural
+  recursion on `Schema`, independently of `validate` and `check`. -/
+  def Accepts : Schema → JVal → Prop
+    | .atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch, v =>
+      ScalarAccepts base v ∧
+      (∀ q, v = .num q → MultipleOfOk mult q) ∧
+      (∀ es, enumAny = some es → ∃ e ∈ es, JVal.jsonEq v e) ∧
+      (∀ xs, v = .arr xs →
+        (∀ (i : Nat) s, (h : pref[i]? = some s) → ∀ x, xs[i]? = some x → Accepts s x) ∧
+        (∀ s, (h : items = some s) → ∀ (i : Nat) x, pref.length ≤ i → xs[i]? = some x → Accepts s x) ∧
+        (uniq = true → AllUniqueJson xs) ∧
+        (∀ cs lo hi, (h : cont = some (cs, lo, hi)) →
+          ∃ n, CountSat (Accepts cs) xs n ∧ LenOk (some lo) hi n)) ∧
+      (∀ kvs, v = .obj kvs →
+        (∀ k ∈ req, ∃ x, (k, x) ∈ kvs) ∧
+        (∀ k x, (k, x) ∈ kvs → ∀ s, (h : props.lookup k = some s) → Accepts s x) ∧
+        (∀ k x, (k, x) ∈ kvs → props.lookup k = none → ∀ s, (h : add = some s) → Accepts s x) ∧
+        LenOk minP maxP (kvs.map Prod.fst).eraseDups.length ∧
+        (∀ ps, (h : pnames = some ps) → ∀ k x, (k, x) ∈ kvs → Accepts ps (.str k)) ∧
+        (∀ k rs, (k, rs) ∈ depReq → (∃ x, (k, x) ∈ kvs) → ∀ r ∈ rs, ∃ y, (r, y) ∈ kvs) ∧
+        (∀ k ds, (h : (k, ds) ∈ depSch) → (∃ x, (k, x) ∈ kvs) → Accepts ds (.obj kvs)))
+    | .allOf xs, v => ∀ s, (h : s ∈ xs) → Accepts s v
+    | .anyOf xs, v => ∃ s : { x // x ∈ xs }, Accepts s.1 v
+    | .oneOf xs, v => CountSat (fun s : { x // x ∈ xs } => Accepts s.1 v) xs.attach 1
+    | .not s, v => ¬ Accepts s v
+    | .cond ifS thenS elseS, v =>
+      (Accepts ifS v → ∀ t, (h : thenS = some t) → Accepts t v) ∧
+      (¬ Accepts ifS v → ∀ e, (h : elseS = some e) → Accepts e v)
+    | .pattern rx, v =>
+      ∀ t, v = .str t → rx.Matches t.toList
+    | .patProps pats knownKeys add, v =>
+      ∀ kvs, v = .obj kvs →
+        (∀ k x, (k, x) ∈ kvs → ∀ rx s, (h : (rx, s) ∈ pats) → rx.Matches k.toList → Accepts s x) ∧
+        (∀ k x, (k, x) ∈ kvs → k ∉ knownKeys →
+          (∀ rx s, (rx, s) ∈ pats → ¬ rx.Matches k.toList) →
+          ∀ a, (h : add = some a) → Accepts a x)
+    | .unevalProps inner u, v =>
+      Accepts inner v ∧
+      ∀ kvs, v = .obj kvs →
+        ∀ k x, (k, x) ∈ kvs → ¬ EvalProp inner v k → Accepts u x
+    | .unevalItems inner u, v =>
+      Accepts inner v ∧
+      ∀ xs, v = .arr xs →
+        ∀ (i : Nat) x, xs[i]? = some x → ¬ EvalItem inner v i → Accepts u x
+  termination_by s _ => sizeOf s
+  decreasing_by
+    all_goals
+      first
+      | (have := sizeOf_lt_of_mem (List.mem_of_getElem? h); simp; omega)
+      | (have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some h); simp; omega)
+      | (have := sizeOf_snd_lt_of_mem h; simp; omega)
+      | (have := sizeOf_lt_of_mem h; simp; omega)
+      | (have := sizeOf_lt_of_mem ‹_›; simp; omega)
+      | (have := sizeOf_lt_of_mem s.2; simp; omega)
+      | (subst h; simp; try omega)
+      | (simp; try omega)
+
+  /-- Draft 2020-12 object property evaluation annotation: whether evaluating `s`
+  on `v` marks object key `k` as evaluated (assuming `s` succeeds on `v`). -/
+  def EvalProp : Schema → JVal → String → Prop
+    | .atom _ _ _ _ _ _ _ props _ add _ _ _ _ depSch, v, k =>
+      (props.lookup k).isSome = true ∨
+      add.isSome = true ∨
+      ∃ kvs, v = .obj kvs ∧
+        ∃ p : { x // x ∈ depSch }, (∃ y, (p.1.1, y) ∈ kvs) ∧ Accepts p.1.2 v ∧ EvalProp p.1.2 v k
+    | .allOf xs, v, k => ∃ s : { x // x ∈ xs }, Accepts s.1 v ∧ EvalProp s.1 v k
+    | .anyOf xs, v, k => ∃ s : { x // x ∈ xs }, Accepts s.1 v ∧ EvalProp s.1 v k
+    | .oneOf xs, v, k => ∃ s : { x // x ∈ xs }, Accepts s.1 v ∧ EvalProp s.1 v k
+    | .not _, _, _ => False
+    | .cond ifS thenS elseS, v, k =>
+      (Accepts ifS v ∧ (EvalProp ifS v k ∨
+        match thenS with | some t => Accepts t v ∧ EvalProp t v k | none => False)) ∨
+      (¬ Accepts ifS v ∧
+        match elseS with | some e => Accepts e v ∧ EvalProp e v k | none => False)
+    | .pattern _, _, _ => False
+    | .patProps pats _ add, _, k =>
+      add.isSome = true ∨ ∃ p ∈ pats, p.1.Matches k.toList
+    | .unevalProps _ _, _, _ => True
+    | .unevalItems inner _, v, k => EvalProp inner v k
+  termination_by s _ _ => sizeOf s
+  decreasing_by
+    all_goals
+      first
+      | (have h1 := sizeOf_lt_of_mem p.2; have h2 : sizeOf p.1.2 < sizeOf p.1 := by cases p.1; simp; omega
+         simp; omega)
+      | (have := sizeOf_lt_of_mem s.2; simp; omega)
+      | (simp; try omega)
+
+  /-- Draft 2020-12 array item evaluation annotation: whether evaluating `s` on `v`
+  marks array index `i` as evaluated (assuming `s` succeeds on `v`). -/
+  def EvalItem : Schema → JVal → Nat → Prop
+    | .atom _ _ _ pref items _ cont _ _ _ _ _ _ _ _, v, i =>
+      i < pref.length ∨
+      items.isSome = true ∨
+      match cont with
+      | some (cs, _, _) => ∃ xs, v = .arr xs ∧ ∃ x, xs[i]? = some x ∧ Accepts cs x
+      | none => False
+    | .allOf xs, v, i => ∃ s : { x // x ∈ xs }, Accepts s.1 v ∧ EvalItem s.1 v i
+    | .anyOf xs, v, i => ∃ s : { x // x ∈ xs }, Accepts s.1 v ∧ EvalItem s.1 v i
+    | .oneOf xs, v, i => ∃ s : { x // x ∈ xs }, Accepts s.1 v ∧ EvalItem s.1 v i
+    | .not _, _, _ => False
+    | .cond ifS thenS elseS, v, i =>
+      (Accepts ifS v ∧ (EvalItem ifS v i ∨
+        match thenS with | some t => Accepts t v ∧ EvalItem t v i | none => False)) ∨
+      (¬ Accepts ifS v ∧
+        match elseS with | some e => Accepts e v ∧ EvalItem e v i | none => False)
+    | .pattern _, _, _ => False
+    | .patProps _ _ _, _, _ => False
+    | .unevalProps inner _, v, i => EvalItem inner v i
+    | .unevalItems _ _, _, _ => True
+  termination_by s _ _ => sizeOf s
+  decreasing_by
+    all_goals
+      first
+      | (have := sizeOf_lt_of_mem s.2; simp; omega)
+      | (simp; try omega)
+end
 
 /-- Every value the old schema accepts is accepted by the new schema. -/
 def Compatible (old new : Schema) : Prop :=

@@ -11,12 +11,12 @@ Schema 2020-12 documents onto them faithfully. The CLI tests and the
 cross-check against an independent validator exercise this boundary.
 
 The translation is conservative: any keyword or feature it does not understand
-(such as `unevaluatedProperties`, unsupported ECMA-262 regex constructs like
-lookaround or backreferences, remote `$ref`, cyclic `$ref`, `$ref` crossing
-nested `$id` resource boundaries, or depth/expansion-budget limits) is reported
-as unsupported, and the CLI then answers `unknown` (exit code 2) instead of
-silently ignoring it. Malformed JSON Schema syntax is reported as an error
-(exit code 3).
+(such as `$dynamicRef`/`$dynamicAnchor`, unsupported ECMA-262 regex constructs
+like lookaround or backreferences, external remote `$ref`, cyclic `$ref`, `$ref`
+crossing nested `$id` resource boundaries, or depth/expansion-budget limits) is
+reported as unsupported, and the CLI then answers `unknown` (exit code 2)
+instead of silently ignoring it. Malformed JSON Schema syntax is reported as an
+error (exit code 3).
 -/
 
 open Lean
@@ -371,6 +371,7 @@ def findLocalAnchors (fuel : Nat) (isRoot : Bool) (target : String) (j : Json) :
             | .arr xs => xs.toList.flatMap (findLocalAnchors fuel' false target)
             | _ => []
           | "items" | "additionalProperties" | "contains" | "propertyNames"
+          | "unevaluatedProperties" | "unevaluatedItems"
           | "not" | "if" | "then" | "else" =>
             findLocalAnchors fuel' false target v
           | _ => []
@@ -410,9 +411,167 @@ def parseStringArray (path : String) : Json → P (List String)
     pure out
   | _ => throw s!"{path}: expected an array of strings"
 
+/-- Minimal RFC 3986 URI components (without fragment) for in-document `$id` / `$ref` resolution. -/
+private structure ParsedUri where
+  scheme : Option String
+  authority : Option String
+  path : String
+  query : Option String
+
+private def isSchemeChar (c : Char) : Bool :=
+  c.isAlpha || c.isDigit || c == '+' || c == '-' || c == '.'
+
+private def splitFirstChar (s : String) (sep : Char) : String × Option String :=
+  match s.toList.span (· != sep) with
+  | (_, []) => (s, none)
+  | (pre, _ :: post) => (String.ofList pre, some (String.ofList post))
+
+private def parseUriNoFrag (s : String) : ParsedUri :=
+  let (beforeQ, query) := splitFirstChar s '?'
+  let (scheme, afterScheme) :=
+    match beforeQ.toList with
+    | c :: rest =>
+      if c.isAlpha then
+        let (scRest, tail) := rest.span isSchemeChar
+        match tail with
+        | ':' :: after => (some (String.ofList (c :: scRest)), String.ofList after)
+        | _ => (none, beforeQ)
+      else (none, beforeQ)
+    | [] => (none, beforeQ)
+  let (authority, path) :=
+    if afterScheme.startsWith "//" then
+      let rest := (afterScheme.drop 2).toString
+      let (auth, pathTail) := rest.toList.span (· != '/')
+      (some (String.ofList auth), String.ofList pathTail)
+    else
+      (none, afterScheme)
+  { scheme, authority, path, query }
+
+/-- RFC 3986 Section 5.2.4 `remove_dot_segments` (fuel-bounded). -/
+private def removeDotSegments (p : String) : String :=
+  go (p.length + 2) p ""
+where
+  dropLastSegment (out : String) : String :=
+    let rev := out.toList.reverse
+    match rev.dropWhile (· != '/') with
+    | [] => ""
+    | _ :: rest => String.ofList rest.reverse
+  go : Nat → String → String → String
+    | 0, _, out => out
+    | fuel + 1, inp, out =>
+      if inp.isEmpty then out
+      else if inp.startsWith "../" then
+        go fuel (inp.drop 3).toString out
+      else if inp.startsWith "./" then
+        go fuel (inp.drop 2).toString out
+      else if inp.startsWith "/./" then
+        go fuel ("/" ++ (inp.drop 3).toString) out
+      else if inp == "/." then
+        go fuel "/" out
+      else if inp.startsWith "/../" then
+        go fuel ("/" ++ (inp.drop 4).toString) (dropLastSegment out)
+      else if inp == "/.." then
+        go fuel "/" (dropLastSegment out)
+      else if inp == "." || inp == ".." then
+        go fuel "" out
+      else
+        let (seg, rest) :=
+          if inp.startsWith "/" then
+            let (s, r) := (inp.drop 1).toString.toList.span (· != '/')
+            ("/" ++ String.ofList s, String.ofList r)
+          else
+            let (s, r) := inp.toList.span (· != '/')
+            (String.ofList s, String.ofList r)
+        go fuel rest (out ++ seg)
+
+private def mergeUriPath (baseAuth : Option String) (basePath refPath : String) : String :=
+  if baseAuth.isSome && basePath.isEmpty then
+    "/" ++ refPath
+  else
+    let rev := basePath.toList.reverse
+    match rev.dropWhile (· != '/') with
+    | [] => refPath
+    | '/' :: rest => String.ofList ('/' :: rest).reverse ++ refPath
+    | _ => refPath
+
+private def recomposeUri (u : ParsedUri) : String :=
+  (u.scheme.map (· ++ ":")).getD "" ++
+  (u.authority.map ("//" ++ ·)).getD "" ++
+  u.path ++
+  (u.query.map ("?" ++ ·)).getD ""
+
+/-- RFC 3986 Section 5.2.2 reference resolution (ignoring fragments). -/
+private def resolveUri (baseUri refUri : String) : String :=
+  let r := parseUriNoFrag refUri
+  if r.scheme.isSome then
+    let normPath :=
+      if r.authority.isSome || r.path.startsWith "/" then removeDotSegments r.path
+      else r.path
+    recomposeUri { r with path := normPath }
+  else if baseUri.isEmpty then
+    recomposeUri r
+  else
+    let b := parseUriNoFrag baseUri
+    if r.authority.isSome then
+      recomposeUri { scheme := b.scheme, authority := r.authority, path := removeDotSegments r.path, query := r.query }
+    else if r.path.isEmpty then
+      recomposeUri {
+        scheme := b.scheme, authority := b.authority, path := b.path,
+        query := if r.query.isSome then r.query else b.query
+      }
+    else if r.path.startsWith "/" then
+      recomposeUri { scheme := b.scheme, authority := b.authority, path := removeDotSegments r.path, query := r.query }
+    else
+      recomposeUri {
+        scheme := b.scheme, authority := b.authority,
+        path := removeDotSegments (mergeUriPath b.authority b.path r.path),
+        query := r.query
+      }
+
+/-- Collect all embedded `$id` schema resources inside a JSON Schema 2020-12 document,
+traversing only schema-valued keywords (never `const`/`enum`/`default`/`examples`). -/
+private def collectResources (fuel : Nat) (baseUri : String) (path : String) (j : Json) :
+    List (String × Json × String) :=
+  match fuel with
+  | 0 => []
+  | fuel' + 1 =>
+    match j with
+    | .obj kvs =>
+      let (curUri, here) :=
+        match kvs.get? "$id" with
+        | some (.str idStr) =>
+          if (idStr.splitOn "#").length > 1 then (baseUri, [])
+          else
+            let resolved := resolveUri baseUri idStr
+            (resolved, [(resolved, j, path)])
+        | _ => (baseUri, [])
+      let sub := kvs.toList.flatMap fun (k, v) =>
+        let p := s!"{path}/{escapeToken k}"
+        match k with
+        | "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" =>
+          match v with
+          | .obj m => m.toList.flatMap fun (sk, sv) =>
+              collectResources fuel' curUri s!"{p}/{escapeToken sk}" sv
+          | _ => []
+        | "allOf" | "anyOf" | "oneOf" | "prefixItems" =>
+          match v with
+          | .arr xs =>
+            xs.toList.zipIdx.flatMap fun (sv, idx) =>
+              collectResources fuel' curUri s!"{p}/{idx}" sv
+          | _ => []
+        | "items" | "additionalProperties" | "contains" | "propertyNames"
+        | "unevaluatedProperties" | "unevaluatedItems"
+        | "not" | "if" | "then" | "else" =>
+          collectResources fuel' curUri p v
+        | _ => []
+      here ++ sub
+    | _ => []
+
 /-- Parse a JSON Schema 2020-12 document recursively with resource-scoped local `$ref`
-resolution and a total schema-node expansion budget. -/
-def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
+resolution (including in-document `$id` embedded resources) and a total schema-node
+expansion budget. -/
+def parseSchemaRec (fuel : Nat) (resources : List (String × Json × String))
+    (resourceRoot : Json) (resourceBaseUri : String) (resourcePath : String)
     (visiting : List (String × String)) (path : String) (j : Json) :
     P Schema := do
   let st ← get
@@ -430,16 +589,19 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
     | .bool false => pure Schema.bot
     | .obj kvs =>
       -- In JSON Schema 2020-12, any subschema object with `$id` establishes a new
-      -- schema resource root for local `#/...` `$ref` resolution inside it.
+      -- schema resource root and base URI for `$ref` resolution inside it.
       let mut curRoot := resourceRoot
+      let mut curBaseUri := resourceBaseUri
       let mut curResPath := resourcePath
       match kvs.get? "$id" with
       | none => pure ()
       | some (.str idStr) =>
         if (idStr.splitOn "#").length > 1 then
           unsupported s!"{path}/$id ($id with URI fragment '{idStr}' not supported)"
-        curRoot := j
-        curResPath := path
+        else
+          curRoot := j
+          curBaseUri := resolveUri resourceBaseUri idStr
+          curResPath := path
       | some _ => throw s!"{path}/$id: expected a string"
 
       -- Check `$ref` first; in JSON Schema 2020-12 sibling keywords apply alongside `$ref`.
@@ -447,42 +609,52 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
       match kvs.get? "$ref" with
       | none => pure ()
       | some (.str refStr) =>
-        if !refStr.startsWith "#" then
+        let (uriPart, fragOpt) := splitFirstChar refStr '#'
+        let frag := fragOpt.getD ""
+        let targetResource? : Option (Json × String × String) :=
+          if uriPart.isEmpty then
+            some (curRoot, curBaseUri, curResPath)
+          else
+            let resolvedUri := resolveUri curBaseUri uriPart
+            match resources.filter (fun r => r.1 == resolvedUri) with
+            | [(_, rJson, rPath)] => some (rJson, resolvedUri, rPath)
+            | _ => none
+        match targetResource? with
+        | none =>
           unsupported s!"{path}/$ref (non-local $ref '{refStr}')"
-        else
-          let frag := (refStr.drop 1).toString
+        | some (tRoot, tBaseUri, tResPath) =>
           match percentDecode frag with
           | none => throw s!"{path}/$ref: invalid percent-encoding in '{refStr}'"
           | some decoded =>
-            let visitKey := (curResPath, decoded)
+            let visitKey := (tResPath, decoded)
             if visiting.contains visitKey then
               unsupported s!"{path}/$ref (cyclic $ref '{refStr}')"
             else if !decoded.isEmpty && !decoded.startsWith "/" then
-              -- Local `$anchor` reference `#name` within the current `$id` resource.
-              match findLocalAnchors maxSchemaDepth true decoded curRoot with
+              -- Local `$anchor` reference `#name` within the target `$id` resource.
+              match findLocalAnchors maxSchemaDepth true decoded tRoot with
               | [target] =>
-                let targetPath := s!"{curResPath}#{decoded}"
-                let rs ← parseSchemaRec fuel' curRoot curResPath (visitKey :: visiting)
-                  targetPath target
+                let targetPath := s!"{tResPath}#{decoded}"
+                let rs ← parseSchemaRec fuel' resources tRoot tBaseUri tResPath
+                  (visitKey :: visiting) targetPath target
                 refSchema := some rs
               | [] =>
                 unsupported s!"{path}/$ref (unresolved local anchor '{refStr}')"
               | _ =>
                 unsupported s!"{path}/$ref (ambiguous local anchor '{refStr}')"
             else
-              match resolvePointerChecked curRoot decoded with
+              match resolvePointerChecked tRoot decoded with
               | .notFound => throw s!"{path}/$ref: unresolved JSON Pointer '{refStr}'"
               | .crossedIdBoundary =>
                 unsupported s!"{path}/$ref (crosses nested $id resource boundary '{refStr}')"
               | .found target =>
-                let targetPath := if decoded.isEmpty then curResPath else s!"{curResPath}{decoded}"
-                let rs ← parseSchemaRec fuel' curRoot curResPath (visitKey :: visiting)
-                  targetPath target
+                let targetPath := if decoded.isEmpty then tResPath else s!"{tResPath}{decoded}"
+                let rs ← parseSchemaRec fuel' resources tRoot tBaseUri tResPath
+                  (visitKey :: visiting) targetPath target
                 refSchema := some rs
       | some _ => throw s!"{path}/$ref: expected a string"
 
       let recParse (subPath : String) (subJ : Json) : P Schema :=
-        parseSchemaRec fuel' curRoot curResPath visiting subPath subJ
+        parseSchemaRec fuel' resources curRoot curBaseUri curResPath visiting subPath subJ
 
       let mut types : Kinds := {}
       let mut lower : Option Bound := none
@@ -513,6 +685,8 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
       let mut thenS : Option Schema := none
       let mut elseS : Option Schema := none
       let mut patPropsList : List (Regex × Schema) := []
+      let mut unevalPropsS : Option Schema := none
+      let mut unevalItemsS : Option Schema := none
       let mut hasAtomConstraint : Bool := false
 
       for (k, v) in kvs.toList do
@@ -723,15 +897,19 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
               | none => unsupported s!"{p}/{escapeToken pk} (regex outside verified subset)"
             patPropsList := out
           | _ => throw s!"{p}: expected an object"
+        | "unevaluatedProperties" =>
+          unevalPropsS := some (← recParse p v)
+        | "unevaluatedItems" =>
+          unevalItemsS := some (← recParse p v)
         | other =>
           if !annotationKeywords.contains other && !other.startsWith "x-" then
             unsupported p
 
-      -- Build conditional if `if` is present (`then`/`else` without `if` are no-ops in 2020-12).
+      -- Build conditional if `if` is present (`then`/`else` without `if` are no-ops in 2020-12;
+      -- `if` without `then`/`else` still evaluates and produces annotations for outer `unevaluated*`).
       match ifS with
       | some condIf =>
-        if thenS.isSome || elseS.isSome then
-          extraConstraints := extraConstraints ++ [.cond condIf thenS elseS]
+        extraConstraints := extraConstraints ++ [.cond condIf thenS elseS]
       | none => pure ()
 
       -- Build `contains` constraint (`minContains` defaults to 1; `minContains`/`maxContains`
@@ -758,16 +936,27 @@ def parseSchemaRec (fuel : Nat) (resourceRoot : Json) (resourcePath : String)
         parts := parts ++ [atomSchema]
       parts := parts ++ extraConstraints
 
-      match parts with
-      | [] => pure Schema.top
-      | [single] => pure single
-      | many => pure (.allOf many)
+      let core : Schema :=
+        match parts with
+        | [] => Schema.top
+        | [single] => single
+        | many => .allOf many
+      let withUnevalProps : Schema :=
+        match unevalPropsS with
+        | some up => .unevalProps core up
+        | none => core
+      let withUnevalItems : Schema :=
+        match unevalItemsS with
+        | some ui => .unevalItems withUnevalProps ui
+        | none => withUnevalProps
+      pure withUnevalItems
     | _ => throw s!"{path}: schema must be a boolean or an object"
 
 /-- Parse a JSON Schema 2020-12 document. Returns the schema together with any
 unsupported keyword paths encountered. -/
 def parseSchema (j : Json) : Except String (Schema × Array String) := do
-  let (s, st) ← (parseSchemaRec maxSchemaDepth j "#" [] "#" j).run {}
+  let resources := collectResources maxSchemaDepth "" "#" j
+  let (s, st) ← (parseSchemaRec maxSchemaDepth resources j "" "#" [] "#" j).run {}
   pure (s, st.unsupported)
 
 end SchemaFits.JsonFront

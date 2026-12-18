@@ -43,6 +43,14 @@ def runCheckFiles (asJson : Bool) (oldPath newPath : String) : IO UInt32 := do
     | .error e => emit asJson { status := .error, message := e }
     | .ok newText => emit asJson (runCheck oldText newText)
 
+def runValidateFiles (asJson : Bool) (schemaPath instancePath : String) : IO UInt32 := do
+  match ← readText "schema" schemaPath with
+  | .error e => emit asJson { status := .error, message := e }
+  | .ok schemaText =>
+    match ← readText "instance" instancePath with
+    | .error e => emit asJson { status := .error, message := e }
+    | .ok instanceText => emit asJson (runValidate schemaText instanceText)
+
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] | ["-h"] | ["help"] => IO.print usage; pure 0
@@ -56,4 +64,13 @@ def main (args : List String) : IO UInt32 := do
       else
         runCheckFiles asJson oldPath newPath
     | _ => emit asJson { status := .error, message := s!"expected two schema files\n{usage}" }
+  | "validate" :: rest =>
+    let asJson := rest.contains "--json"
+    match rest.filter (· != "--json") with
+    | [schemaPath, instancePath] =>
+      if schemaPath.startsWith "-" || instancePath.startsWith "-" then
+        emit asJson { status := .error, message := s!"unknown option\n{usage}" }
+      else
+        runValidateFiles asJson schemaPath instancePath
+    | _ => emit asJson { status := .error, message := s!"expected schema and instance files\n{usage}" }
   | _ => IO.eprint usage; pure 3
