@@ -67,7 +67,7 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-24.04, target: linux-x64, suffix: ''}
-          - {os: macos-15, target: macos-arm64, suffix: ''}
+          - {os: macos-latest, target: macos-arm64, suffix: ''}
           - {os: windows-2025, target: windows-x64, suffix: '.exe'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -95,6 +95,7 @@ jobs:
           test: 'true'
       - name: Archive and smoke-test the unpacked native CLI
         run: |
+          if [[ "$TARGET" == macos-arm64 ]]; then test "$(uname -m)" = arm64; fi
           python -I packaging/release.py archive --version "$VERSION" --target "$TARGET" --binary ".lake/build/bin/schemafits$SUFFIX" --dir dist
           python -I packaging/release.py smoke --version "$VERSION" --target "$TARGET" --dir dist
       - uses: actions/upload-artifact@v7.0.2

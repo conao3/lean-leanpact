@@ -47,13 +47,28 @@ def bump(kind, root=ROOT):
     assert versions(root) == new
     return new
 
+def windows_lean():
+    # Git Bash can see Elan's POSIX PATH entry while Windows CreateProcess
+    # cannot. Invoke the native proxy directly so lean-toolchain still applies.
+    home = Path(os.environ.get('ELAN_HOME') or Path.home() / '.elan')
+    proxy = home / 'bin' / 'lean.exe'
+    if proxy.is_file():
+        return proxy.absolute()
+    lean = shutil.which('lean.exe')
+    if lean:
+        return Path(lean)
+    raise FileNotFoundError(f'Cannot locate lean.exe under {home} or on PATH')
+
+
 def archive(target, binary, dest, ver, extra=None):
     dest.mkdir(parents=True, exist_ok=True)
     archive_path = dest / name(ver, target)
     files = {'schemafits.exe' if target == 'windows-x64' else 'schemafits': binary,
              'LICENSE': ROOT / 'LICENSE'}
     if target == 'windows-x64':
-        prefix = Path(subprocess.check_output(['lean', '--print-prefix'], text=True).strip())
+        prefix = Path(subprocess.check_output([windows_lean(), '--print-prefix'], text=True).strip())
+        if not (prefix / 'bin' / 'lean.exe').is_file():
+            raise ValueError(f'Unexpected Lean installation at {prefix}')
         for folder in [prefix / 'bin', prefix / 'lib' / 'lean']:
             for dll in sorted(folder.glob('*.dll')):
                 if dll.name in files and files[dll.name].read_bytes() != dll.read_bytes():

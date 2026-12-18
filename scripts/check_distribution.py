@@ -5,6 +5,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+from unittest.mock import patch
 import platform
 import shutil
 import subprocess
@@ -29,6 +30,13 @@ def main(binary):
         t=Path(work); sub=t/'version-fixture'
         for name in release.VERSION_FILES:
             out=sub/name; out.parent.mkdir(parents=True, exist_ok=True); shutil.copy(ROOT/name,out)
+        # Simulate the native Python environment after a Git Bash Elan setup.
+        elan = t / 'Elan Home'
+        proxy = elan / 'bin' / 'lean.exe'
+        proxy.parent.mkdir(parents=True)
+        proxy.touch()
+        with patch.dict(os.environ, ELAN_HOME=str(elan), PATH=''):
+            assert release.windows_lean() == proxy
         old=release.versions(sub)
         assert release.bump('patch',sub) == old.rsplit('.',1)[0]+'.'+str(1+int(old.rsplit('.',1)[1]))
         print('OK: version-only patch and metadata agreement', flush=True)
