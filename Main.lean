@@ -3,7 +3,7 @@ import SchemaFits.Diff
 
 open SchemaFits.Cli
 
-def version : String := "0.1.0"
+def version : String := "0.1.1"
 
 def usage : String :=
   "usage:\n" ++

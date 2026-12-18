@@ -1,5 +1,5 @@
 name = "schemafits"
-version = "0.1.0"
+version = "0.1.1"
 description = "JSON Schema and OpenAPI compatibility checks with Lean proofs and counterexamples"
 keywords = ["json-schema", "openapi", "compatibility", "verification"]
 license = "Apache-2.0"
