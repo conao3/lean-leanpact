@@ -1,265 +1,617 @@
 import SchemaFits.Subsume
 
 /-!
-# The compatibility check
+# Sound compatibility checker with recursive constructive counterexamples
 
-`check old new` returns
-
-* `compatible` only when `subsumes old new` holds, so every value `old`
-  accepts is accepted by `new` (`check_compatible_sound`);
-* `incompatible w` only when the validator confirms that `old` accepts `w` and
-  `new` rejects it (`check_incompatible_sound`), and `w` has unique object keys
-  (`check_incompatible_uniqueKeys`);
-* `unknown` otherwise. `unknown` makes no claim.
-
-The candidate generator below constructs domain-difference witnesses for each
-kind (integers, exact finite decimals in open intervals, strings, arrays,
-enums, and objects with fresh keys). It is not trusted: whatever it produces
-is re-checked by `validate` and `JVal.uniqueKeys`.
+`check a b` either proves `Compatible a b` via `subsumes`, produces a validated
+counterexample `w` with unique keys (`Accepts a w ∧ ¬ Accepts b w`), or returns
+`unknown`. Both verdicts are backed by machine-checked soundness theorems.
 -/
 
 namespace SchemaFits
 
-/-- The verdict of a compatibility check. -/
+/-- Result of checking whether `old` is backward compatible with `new`. -/
 inductive Verdict where
   | compatible
   | incompatible (witness : JVal)
   | unknown
-  deriving Repr, Inhabited
+  deriving Repr
 
-/-- The largest string or array length the generator will build (keeps witnesses small). -/
+/-- Maximum generated string or array length for constructive witnesses. -/
 def maxCandidateLength : Nat := 4096
 
-/-- Maximum decimal precision used when constructing finite-decimal witnesses. -/
+/-- Maximum denominator scale (`10^k`) searched for finite-decimal witnesses. -/
 def maxDecimalScale : Nat := 1000
 
-/-- Find up to `count` distinct non-integer finite decimals `m / 10^k` strictly
-inside `(a, b)`, avoiding `avoid`. Requires `a < b`. -/
+/-- Small base integer candidates. -/
+private def baseInts : List Int := [0, 1, -1, 2, -2, 3, -3, 10, -10, 100]
+
+/-- Small base fractional candidates (all finite decimals). -/
+private def baseFracs : List Rat :=
+  [1/10, 1/2, -1/2, 1/4, 3/2, -3/2, 1/100, -1/100]
+
+/-- Small finite-decimal positive offsets for boundary probing. -/
+private def boundaryDeltas : List Rat :=
+  [1, 1/2, 1/10, 1/100, 1/1000, 1/10000, 1/100000, 1/1000000]
+
+/-- Search for exact finite decimals `m / 10^k` strictly inside `(a, b)`,
+skipping integers and values in `avoid`. -/
 def decimalsInOpen (a b : Rat) (avoid : List Rat := []) (count : Nat := 1) : List Rat :=
   if !(a < b) || count == 0 then []
+  else go 1 10 []
+where
+  go (k : Nat) (scale : Nat) (acc : List Rat) : List Rat :=
+    if acc.length ≥ count || k > maxDecimalScale then acc
+    else
+      let s : Rat := (scale : Rat)
+      let lo : Int := (a * s).floor + 1
+      let hi : Int := (b * s).ceil - 1
+      if lo ≤ hi then
+        let acc' := pick lo hi s acc (count - acc.length + avoid.length + 4)
+        if acc'.length ≥ count then acc'
+        else go (k + 1) (scale * 10) acc'
+      else
+        go (k + 1) (scale * 10) acc
+  termination_by maxDecimalScale + 1 - k
+  decreasing_by
+    all_goals
+      simp_wf
+      simp only [Bool.or_eq_true, decide_eq_true_eq, not_or] at *
+      omega
+  pick (cur hi : Int) (s : Rat) (acc : List Rat) : Nat → List Rat
+    | 0 => acc
+    | fuel + 1 =>
+      if cur > hi || acc.length ≥ count then acc
+      else
+        let q : Rat := (cur : Rat) / s
+        let acc' :=
+          if q.den ≠ 1 && !(avoid.contains q) && !(acc.contains q) then acc ++ [q]
+          else acc
+        pick (cur + 1) hi s acc' fuel
+
+/-- Candidate integers satisfying `lo ≤ z ≤ hi` (when present) and avoiding `avoid`. -/
+def intsInBounds (lo hi : Option Int) (avoid : List Int := []) (count : Nat := 6) : List Int :=
+  let seeds :=
+    baseInts ++
+    (match lo with | none => [] | some l => [l, l + 1, l + 2]) ++
+    (match hi with | none => [] | some h => [h, h - 1, h - 2]) ++
+    (match lo, hi with | some l, some h => [(l + h) / 2] | _, _ => [])
+  let good (z : Int) : Bool :=
+    (match lo with | none => true | some l => decide (l ≤ z)) &&
+    (match hi with | none => true | some h => decide (z ≤ h)) &&
+    !(avoid.contains z)
+  let init := (seeds.filter good).eraseDups
+  if init.length ≥ count then init.take count
   else
-    let rec go (k : Nat) (fuel : Nat) : List Rat :=
-      match fuel with
-      | 0 => []
-      | fuel' + 1 =>
-        let scale : Nat := 10 ^ k
-        let scaleR : Rat := (scale : Rat)
-        let loInt : Int := (a * scaleR).floor + 1
-        let hiInt : Int := (b * scaleR).ceil - 1
-        if loInt ≤ hiInt then
-          let maxTry := min ((hiInt - loInt).toNat + 1) (avoid.length + count + 4)
-          let found := (List.range maxTry).filterMap fun (i : Nat) =>
-            let m := loInt + (i : Int)
-            if m % (scale : Int) == 0 then none
-            else
-              let q : Rat := (m : Rat) / scaleR
-              if a < q && q < b && q.den != 1 && !avoid.contains q then some q
-              else none
-          if found.length ≥ count then found.take count
-          else go (k + 1) fuel'
-        else go (k + 1) fuel'
-    -- Estimate a starting exponent from the denominator of `b - a`.
-    let diff := b - a
-    let startK := max 1 (Nat.log2 diff.den / 3)
-    go startK (maxDecimalScale + 1)
+    let start : Int :=
+      match lo, hi with
+      | some l, _ => l
+      | none, some h => h - (count + avoid.length : Int)
+      | none, none => 0
+    scan start init (count + avoid.length + 8)
+where
+  scan (cur : Int) (acc : List Int) : Nat → List Int
+    | 0 => acc
+    | fuel + 1 =>
+      if acc.length ≥ count then acc
+      else
+        let ok :=
+          (match lo with | none => true | some l => decide (l ≤ cur)) &&
+          (match hi with | none => true | some h => decide (cur ≤ h)) &&
+          !(avoid.contains cur) && !(acc.contains cur)
+        scan (cur + 1) (if ok then acc ++ [cur] else acc) fuel
 
-/-- Open interval endpoints `(lo, hi)` inside which every non-integer rational satisfies
-`LowerOk a.lower` and `UpperOk a.upper`, when the fractional domain is non-empty and
-non-singleton. -/
-def fracOpenInterval (lo hi : Option Bound) : Option (Rat × Rat) :=
-  match lo, hi with
-  | none, none => some (0, 1)
-  | none, some b => some (b.val - 1, b.val)
-  | some a, none => some (a.val, a.val + 1)
-  | some a, some b => if a.val < b.val then some (a.val, b.val) else none
-
-/-- Construct a string of length `n` with index `idx` (distinct for distinct `idx` when `n ≥ 1`). -/
-def indexedString (n : Nat) (idx : Nat) : String :=
-  if n == 0 then ""
+/-- Candidate non-integer finite decimals satisfying `lower` and `upper`, avoiding `avoid`. -/
+def fracsInBounds (lower upper : Option Bound) (avoid : List Rat := []) (count : Nat := 4) :
+    List Rat :=
+  let ok (q : Rat) : Bool :=
+    q.den ≠ 1 && lowerB lower q && upperB upper q && !(avoid.contains q)
+  let seeds : List Rat :=
+    baseFracs ++
+    (match lower with
+     | none => []
+     | some b =>
+       let base := if b.excl then [] else [b.val]
+       base ++ boundaryDeltas.map (fun d => b.val + d)) ++
+    (match upper with
+     | none => []
+     | some b =>
+       let base := if b.excl then [] else [b.val]
+       base ++ boundaryDeltas.map (fun d => b.val - d))
+  let init := (seeds.filter ok).eraseDups
+  if init.length ≥ count then init.take count
   else
-    let alphabet := "abcdefghijklmnopqrstuvwxyz"
-    let rec digits (v : Nat) (fuel : Nat) (acc : List Char) : List Char :=
-      match fuel with
-      | 0 => acc
-      | fuel' + 1 =>
-        let c := alphabet.toList.getD (v % 26) 'a'
-        digits (v / 26) fuel' (c :: acc)
-    let cs := digits idx (min n 16) []
-    let pad := if n > cs.length then List.replicate (n - cs.length) 'a' else []
-    String.ofList (pad ++ cs)
+    let extra : List Rat :=
+      match lower, upper with
+      | some l, some u => decimalsInOpen l.val u.val avoid count
+      | some l, none => decimalsInOpen l.val (l.val + 1) avoid count
+      | none, some u => decimalsInOpen (u.val - 1) u.val avoid count
+      | none, none => decimalsInOpen 0 1 avoid count
+    (init ++ extra.filter ok).eraseDups.take count
 
-/-- Construct a sample value accepted by `a`, if one exists within size limits. -/
-def scalarSample (a : Scalar) : Option JVal :=
-  match a.enum with
-  | some es => (es.map Prim.toJVal).find? (scalarB a)
+/-- Constructive string candidates with length in `[lo, hi]`, avoiding `avoid`. -/
+def stringsInBounds (lo hi : Option Nat) (avoid : List String := []) (count : Nat := 4) :
+    List String :=
+  let loN := lo.getD 0
+  let okLen (n : Nat) : Bool :=
+    n ≤ maxCandidateLength && lenB lo hi n
+  let lengths :=
+    ([0, 1, 2, 3, loN, loN + 1] ++ (match hi with | none => [] | some h => [h, h - 1])).filter okLen
+      |>.eraseDups
+  let chars := ['a', 'b', 'c', 'd', 'e', 'x', 'y', 'z']
+  let base := lengths.flatMap fun n =>
+    if n == 0 then [""]
+    else chars.map fun c => String.ofList (List.replicate n c)
+  let good := (base.filter fun s => !(avoid.contains s)).eraseDups
+  if good.length ≥ count then good.take count
+  else
+    let extra :=
+      if okLen (max loN 1) then
+        let n := max loN 1
+        (List.range (avoid.length + count + 4)).map fun i =>
+          let tag := toString i
+          if tag.length ≤ n then
+            tag ++ String.ofList (List.replicate (n - tag.length) 'a')
+          else
+            String.ofList (List.replicate n 'a')
+      else []
+    (good ++ extra.filter fun s => lenB lo hi s.length && !(avoid.contains s)).eraseDups.take count
+
+/-- Constructive array candidates with length in `[lo, hi]` using a given element list. -/
+def arraysInBounds (lo hi : Option Nat) (elems : List JVal := [.null, .bool true, .num 0, .str "a"]) :
+    List JVal :=
+  let loN := lo.getD 0
+  let okLen (n : Nat) : Bool := n ≤ maxCandidateLength && lenB lo hi n
+  let lengths :=
+    ([0, 1, 2, loN, loN + 1] ++ (match hi with | none => [] | some h => [h, h - 1])).filter okLen
+      |>.eraseDups
+  let elem := elems.headD .null
+  lengths.map (fun n => .arr (List.replicate n elem)) ++
+    (if okLen 2 then
+      match elems with
+      | e1 :: e2 :: _ => [.arr [e1, e2]]
+      | _ => []
+    else [])
+
+/-- Generate a key name not present in `avoid`. -/
+def freshKey (avoid : List String) : String :=
+  go 0 (avoid.length + 2)
+where
+  go (n : Nat) : Nat → String
+    | 0 => "extra_fallback"
+    | fuel + 1 =>
+      let k := if n == 0 then "extra" else s!"extra_{n}"
+      if avoid.contains k then go (n + 1) fuel else k
+
+/-- Generate `count` distinct key names not present in `avoid`. -/
+def freshKeys (avoid : List String) (count : Nat) : List String :=
+  go avoid count []
+where
+  go (used : List String) : Nat → List String → List String
+    | 0, acc => acc
+    | n + 1, acc =>
+      let k := freshKey used
+      go (k :: used) n (acc ++ [k])
+
+/-- Set or replace member `k` in an object member list without introducing duplicates. -/
+def setMember (kvs : List (String × JVal)) (k : String) (v : JVal) : List (String × JVal) :=
+  (k, v) :: kvs.filter (fun p => p.1 != k)
+
+/-- Candidate numbers satisfying `multipleOf` within `[lower, upper]`. -/
+def multiplesInBounds (m : Rat) (lower upper : Option Bound) (intOnly : Bool) : List Rat :=
+  if !(0 < m) then []
+  else
+    let loK : Int :=
+      match lower with
+      | none => -4
+      | some b => (b.val / m).floor
+    let hiK : Int :=
+      match upper with
+      | none => loK + 12
+      | some b => min ((b.val / m).ceil + 1) (loK + 20)
+    let ks : List Int :=
+      [0, 1, -1, 2, -2, 3, -3, loK, loK + 1, loK + 2, hiK, hiK - 1] ++
+      (List.range 16).map (fun (i : Nat) => loK + Int.ofNat i)
+    let vals := ks.eraseDups.map (fun (k : Int) => Rat.ofInt k * m)
+    vals.filter fun q =>
+      lowerB lower q && upperB upper q && (!intOnly || q.den == 1)
+
+/-- Candidate values for a `Scalar` (ignoring recursive object/array structure). -/
+def scalarSamples (s : Scalar) (mult : Option Rat := none) : List JVal :=
+  match s.enum with
+  | some es => (es.map Prim.toJVal).filter (scalarB s)
   | none =>
-    if a.types.null then some .null
-    else if a.types.bool then some (.bool false)
-    else if a.types.int && !intEmpty a.lower a.upper then
-      let z : Int :=
-        match intLo a.lower, intHi a.upper with
-        | none, none => 0
-        | some l, none => if l ≤ 0 then 0 else l
-        | none, some h => if 0 ≤ h then 0 else h
-        | some l, some h => if l ≤ 0 && 0 ≤ h then 0 else l
-      some (.num (z : Rat))
-    else if a.types.frac && !fracEmpty a.lower a.upper then
-      match fracSingleton a.lower a.upper with
-      | some q => some (.num q)
+    let nulls := if s.types.null then [.null] else []
+    let bools := if s.types.bool then [.bool true, .bool false] else []
+    let nums :=
+      match mult with
+      | some m =>
+        if s.types.int || s.types.frac then
+          let qs := multiplesInBounds m s.lower s.upper (!s.types.frac)
+          (qs.map JVal.num).filter (scalarB s)
+        else []
       | none =>
-        match fracOpenInterval a.lower a.upper with
-        | some (lo, hi) => (decimalsInOpen lo hi [] 1).head?.map JVal.num
-        | none => none
-    else if a.types.str && !lenEmpty a.minLength a.maxLength then
-      let n := a.minLength.getD 0
-      if n ≤ maxCandidateLength then some (.str (String.ofList (List.replicate n 'a')))
-      else none
-    else if a.types.arr && !lenEmpty a.minItems a.maxItems then
-      let n := a.minItems.getD 0
-      if n ≤ maxCandidateLength then some (.arr (List.replicate n .null))
-      else none
-    else if a.types.obj then some (.obj [])
-    else none
+        let ints :=
+          if s.types.int then
+            (intsInBounds (intLo s.lower) (intHi s.upper) [] 4).map (fun z => .num (z : Rat))
+          else []
+        let fracs :=
+          if s.types.frac then
+            (fracsInBounds s.lower s.upper [] 3).map JVal.num
+          else []
+        ints ++ fracs
+    let strs :=
+      if s.types.str then (stringsInBounds s.minLength s.maxLength [] 3).map JVal.str else []
+    let arrs :=
+      if s.types.arr then arraysInBounds s.minItems s.maxItems else []
+    let objs := if s.types.obj then [.obj []] else []
+    (nulls ++ bools ++ nums ++ strs ++ arrs ++ objs).filter (scalarB s)
 
-/-- Constructive domain-difference candidates for `a \ b` on scalar schemas. -/
-def scalarDiffCandidates (a b : Scalar) : List JVal :=
-  match a.enum with
-  | some es => es.map Prim.toJVal
-  | none =>
-    let bEnumNums : List Rat := (b.enum.getD []).filterMap fun p =>
-      match p with | .num q => some q | _ => none
-    let nullCands := if a.types.null then [JVal.null] else []
-    let boolCands := if a.types.bool then [JVal.bool false, JVal.bool true] else []
-    let intCands : List JVal :=
-      if a.types.int && !intEmpty a.lower a.upper then
-        let al := intLo a.lower
-        let ah := intHi a.upper
-        let bl := intLo b.lower
-        let bh := intHi b.upper
-        let basePts : List Int :=
-          [0, 1, -1] ++
-          al.toList ++ ah.toList ++
-          (bl.toList.flatMap fun x => [x - 1, x]) ++
-          (bh.toList.flatMap fun x => [x + 1, x])
-        let enumAvoidPts : List Int :=
-          match b.enum with
-          | none => []
-          | some es =>
-            let start : Int :=
-              match al, ah with
-              | some l, _ => l
-              | none, some h => h - (es.length : Int)
-              | none, none => 0
-            (List.range (es.length + 1)).map fun (i : Nat) => start + (i : Int)
-        (basePts ++ enumAvoidPts).map (fun (z : Int) => JVal.num (z : Rat))
-      else []
-    let fracCands : List JVal :=
-      if a.types.frac && !fracEmpty a.lower a.upper then
-        match fracSingleton a.lower a.upper with
-        | some q => [JVal.num q]
-        | none =>
-          let endpoints : List Rat :=
-            (match a.lower with
-             | some al => if !al.excl && al.val.den != 1 then [al.val] else []
-             | none => []) ++
-            (match a.upper with
-             | some au => if !au.excl && au.val.den != 1 then [au.val] else []
-             | none => [])
-          let wholePts : List Rat :=
-            match fracOpenInterval a.lower a.upper with
-            | some (lo, hi) => decimalsInOpen lo hi bEnumNums 1
-            | none => []
-          let belowB : List Rat :=
-            match b.lower with
-            | none => []
-            | some bl =>
-              let lo := match a.lower with
-                | none => bl.val - 1
-                | some al => al.val
-              let hi := match a.upper with
-                | none => bl.val
-                | some au => min bl.val au.val
-              decimalsInOpen lo hi bEnumNums 1
-          let aboveB : List Rat :=
-            match b.upper with
-            | none => []
-            | some bu =>
-              let lo := match a.lower with
-                | none => bu.val
-                | some al => max bu.val al.val
-              let hi := match a.upper with
-                | none => bu.val + 1
-                | some au => au.val
-              decimalsInOpen lo hi bEnumNums 1
-          (endpoints ++ wholePts ++ belowB ++ aboveB).map JVal.num
-      else []
-    let strCands : List JVal :=
-      if a.types.str && !lenEmpty a.minLength a.maxLength then
-        let nmin := a.minLength.getD 0
-        let lens : List Nat :=
-          ([0, 1, nmin] ++ a.maxLength.toList ++
-           (b.minLength.toList.flatMap fun m => if m > 0 then [m - 1, m] else [0]) ++
-           (b.maxLength.toList.map (· + 1))).filter (· ≤ maxCandidateLength)
-        let basic := lens.eraseDups.map fun n => JVal.str (String.ofList (List.replicate n 'a'))
-        let enumAvoid :=
-          match b.enum with
-          | none => []
-          | some es =>
-            let targetLen := max 1 nmin
-            if targetLen ≤ maxCandidateLength &&
-                (match a.maxLength with | none => true | some m => targetLen ≤ m) then
-              (List.range (es.length + 1)).map fun i => JVal.str (indexedString targetLen i)
-            else []
-        basic ++ enumAvoid
-      else []
-    let arrCands : List JVal :=
-      if a.types.arr && !lenEmpty a.minItems a.maxItems then
-        let nmin := a.minItems.getD 0
-        let lens : List Nat :=
-          ([0, 1, nmin] ++ a.maxItems.toList ++
-           (b.minItems.toList.flatMap fun m => if m > 0 then [m - 1, m] else [0]) ++
-           (b.maxItems.toList.map (· + 1))).filter (· ≤ maxCandidateLength)
-        lens.eraseDups.map fun n => JVal.arr (List.replicate n .null)
-      else []
-    let objCands := if a.types.obj then [JVal.obj []] else []
-    nullCands ++ boolCands ++ intCands ++ fracCands ++ strCands ++ arrCands ++ objCands
-
-/-- Set or add a member of an association list without duplicating keys. -/
-def setMember (kvs : List (String × JVal)) (k : String) (x : JVal) : List (String × JVal) :=
-  if kvs.any (fun p => p.1 == k) then kvs.map (fun p => if p.1 == k then (k, x) else p)
-  else kvs ++ [(k, x)]
-
-/-- A member name used by neither schema. -/
-def freshKey (keys : List String) : String :=
-  if keys.contains "extra" then
-    "extra" ++ String.ofList (List.replicate (keys.foldl (fun m k => max m k.length) 0) '_')
-  else "extra"
-
-/-- Constructive object candidates: a minimal object satisfying `old`'s required members,
-plus single-member variants targeting domain differences on every named key and a fresh key. -/
-def objectCandidates (a b : Schema) : List JVal :=
-  if !a.base.types.obj || a.base.enum.isSome then []
-  else
-    let named := a.props.map (·.1) ++ b.props.map (·.1) ++ a.required ++ b.required
-    let keys := (named ++ [freshKey named]).eraseDups
-    let base := a.required.eraseDups.mapM (fun k =>
-      (scalarSample (a.propSchema k)).map (fun x => (k, x)))
-    match base with
+/-- Scalar values accepted by `a` that witness a difference against `b`. -/
+def scalarDiffCandidates (a b : Scalar) (ma mb : Option Rat := none) : List JVal :=
+  let avoidNums : List Rat :=
+    match b.enum with
+    | some es => es.filterMap (fun | .num q => some q | _ => none)
     | none => []
-    | some kvs =>
-      JVal.obj kvs :: keys.flatMap fun k =>
-        (scalarDiffCandidates (a.propSchema k) (b.propSchema k)).map fun x =>
-          JVal.obj (setMember kvs k x)
+  let avoidInts : List Int :=
+    avoidNums.filterMap (fun q => if q.den == 1 then some q.num else none)
+  let avoidStrs : List String :=
+    match b.enum with
+    | some es => es.filterMap (fun | .str t => some t | _ => none)
+    | none => []
+  let primEnums : List JVal :=
+    (match a.enum with | some es => es.map Prim.toJVal | none => []) ++
+    (match b.enum with | some es => es.map Prim.toJVal | none => [])
+  let nulls : List JVal := if a.types.null then [.null] else []
+  let bools : List JVal := if a.types.bool then [.bool true, .bool false] else []
+  let mults : List JVal :=
+    (match ma with
+     | some m => (multiplesInBounds m a.lower a.upper (!a.types.frac)).map JVal.num
+     | none => []) ++
+    (match mb with
+     | some m =>
+       if 0 < m then
+         let qs := [m / 2, m + 1, m + 1/2, m + 1/10, 1, 1/10]
+         qs.map JVal.num
+       else []
+     | none => [])
+  let ints : List JVal :=
+    if !a.types.int then []
+    else
+      let loA := intLo a.lower
+      let hiA := intHi a.upper
+      let loB := intLo b.lower
+      let hiB := intHi b.upper
+      let extraHi : List Int :=
+        match loB with | some lb => intsInBounds loA (some (minOpt hiA (lb - 1))) avoidInts 2 | none => []
+      let extraLo : List Int :=
+        match hiB with | some hb => intsInBounds (some (maxOpt loA (hb + 1))) hiA avoidInts 2 | none => []
+      let gen := intsInBounds loA hiA avoidInts 4
+      ((extraHi ++ extraLo ++ gen).eraseDups).map (fun (z : Int) => .num (Rat.ofInt z))
+  let fracs : List JVal :=
+    if !a.types.frac then []
+    else
+      let gen := fracsInBounds a.lower a.upper avoidNums 4
+      let belowB :=
+        match b.lower with
+        | some lb =>
+          let u : Bound := ⟨lb.val, !lb.excl⟩
+          fracsInBounds a.lower (meetUpperOpt a.upper (some u)) avoidNums 2
+        | none => []
+      let aboveB :=
+        match b.upper with
+        | some ub =>
+          let l : Bound := ⟨ub.val, !ub.excl⟩
+          fracsInBounds (meetLowerOpt a.lower (some l)) a.upper avoidNums 2
+        | none => []
+      ((gen ++ belowB ++ aboveB).eraseDups).map JVal.num
+  let strs : List JVal :=
+    if !a.types.str then []
+    else
+      let base := stringsInBounds a.minLength a.maxLength avoidStrs 4
+      let belowB :=
+        match b.minLength with
+        | some n => if n > 0 then stringsInBounds a.minLength (meetMaxOpt a.maxLength (some (n - 1))) avoidStrs 2 else []
+        | none => []
+      let aboveB :=
+        match b.maxLength with
+        | some n => stringsInBounds (meetMinOpt a.minLength (some (n + 1))) a.maxLength avoidStrs 2
+        | none => []
+      ((base ++ belowB ++ aboveB).eraseDups).map JVal.str
+  primEnums ++ nulls ++ bools ++ mults ++ ints ++ fracs ++ strs
+where
+  minOpt : Option Int → Int → Int
+    | none, y => y
+    | some x, y => min x y
+  maxOpt : Option Int → Int → Int
+    | none, y => y
+    | some x, y => max x y
 
-/-- All constructive candidates for a pair of schemas. -/
-def candidates (a b : Schema) : List JVal :=
-  scalarDiffCandidates a.base b.base ++ objectCandidates a b
+/-- Collect a small pool of sample values accepted by `s` (fuel-bounded). -/
+def samplePool (fuel : Nat) (s : Schema) : List JVal :=
+  match fuel with
+  | 0 => []
+  | fuel + 1 =>
+    let raw : List JVal :=
+      match s with
+      | .allOf xs =>
+        let merged := match mergeAtomList xs with | some m => samplePool fuel m | none => []
+        let sub := xs.flatMap (samplePool fuel)
+        merged ++ sub
+      | .anyOf xs => xs.flatMap (samplePool fuel)
+      | .oneOf xs => xs.flatMap (samplePool fuel)
+      | .not _ =>
+        [.null, .bool true, .bool false, .num 0, .num 1, .num (-1), .num (1/2),
+         .str "", .str "a", .arr [], .arr [.num 0], .obj []]
+      | .cond ifS thenS elseS =>
+        samplePool fuel ifS ++
+        (match thenS with | some t => samplePool fuel t | none => []) ++
+        (match elseS with | some e => samplePool fuel e | none => []) ++
+        [.null, .bool true, .num 0, .str "a", .arr [], .obj []]
+      | .atom base mult enumAny pref items uniq cont props req add minP _maxP pnames depReq depSch =>
+        let fromEnum := match enumAny with | some es => es | none => []
+        let sc := scalarSamples base mult
+        let arrs :=
+          if !base.types.arr || base.enum.isSome then []
+          else
+            let lo := base.minItems.getD 0
+            let hi := base.maxItems
+            let elemFor (i : Nat) : List JVal :=
+              let es := samplePool fuel (atomElemSchema pref items i)
+              if es.isEmpty then [.null] else es.take 3
+            let buildArr (n : Nat) : List JVal :=
+              if n > maxCandidateLength then []
+              else
+                let buildWith (pickIdx : Nat) : JVal :=
+                  .arr ((List.range n).map fun i =>
+                    let pool := elemFor i
+                    pool[pickIdx % pool.length]?.getD .null)
+                let buildDistinct : JVal :=
+                  .arr ((List.range n).map fun i =>
+                    let pool := elemFor i
+                    pool[i % pool.length]?.getD .null)
+                [buildWith 0, buildDistinct]
+            let contArrs :=
+              match cont with
+              | none => []
+              | some (cs, clo, _) =>
+                let cpool := samplePool fuel cs
+                match cpool.head? with
+                | none => []
+                | some cv =>
+                  let n := max lo clo
+                  if n ≤ maxCandidateLength && lenB base.minItems hi n then
+                    [.arr (List.replicate n cv)]
+                  else []
+            let lens := ([0, 1, 2, lo, pref.length, max lo pref.length] ++
+              (match hi with | some h => [h] | none => [])).eraseDups.filter (fun n => lenB base.minItems hi n)
+            (lens.flatMap buildArr) ++ contArrs
+        let objs :=
+          if !base.types.obj || base.enum.isSome then []
+          else
+            let allReq :=
+              let seed := req
+              -- close over depReq one step
+              let extra := depReq.flatMap fun (k, rs) => if seed.contains k then rs else []
+              (seed ++ extra).eraseDups
+            let reqMembers : Option (List (String × JVal)) :=
+              allReq.foldlM (fun acc k =>
+                match (samplePool fuel (atomPropSchema props add k)).head? with
+                | some v => some (setMember acc k v)
+                | none => none) []
+            match reqMembers with
+            | none => []
+            | some baseM =>
+              let baseObj := JVal.obj baseM
+              let minN := minP.getD 0
+              let padded : List JVal :=
+                if baseM.length < minN && minN ≤ maxCandidateLength then
+                  let need := minN - baseM.length
+                  let availProps := props.filter (fun p => !baseM.any (fun q => q.1 == p.1))
+                  let fromProps := availProps.filterMap fun (k, ps) =>
+                    (samplePool fuel ps).head?.map (fun v => (k, v))
+                  let taken := fromProps.take need
+                  let acc1 := taken.foldl (fun acc (k, v) => setMember acc k v) baseM
+                  let rem := minN - acc1.length
+                  if rem == 0 then [.obj acc1]
+                  else
+                    match add with
+                    | none =>
+                      let ks := freshKeys (acc1.map Prod.fst ++ props.map Prod.fst) rem
+                      [.obj (ks.foldl (fun acc k => setMember acc k .null) acc1)]
+                    | some ad =>
+                      match (samplePool fuel ad).head? with
+                      | none => []
+                      | some av =>
+                        let ks := freshKeys (acc1.map Prod.fst ++ props.map Prod.fst) rem
+                        [.obj (ks.foldl (fun acc k => setMember acc k av) acc1)]
+                else [baseObj]
+              let withPname : List JVal :=
+                match pnames with
+                | none => []
+                | some ps =>
+                  let keyStrs := (samplePool fuel ps).filterMap (fun | .str k => some k | _ => none)
+                  match keyStrs.head? with
+                  | none => []
+                  | some k =>
+                    match (samplePool fuel (atomPropSchema props add k)).head? with
+                    | some v => [.obj (setMember baseM k v)]
+                    | none => []
+              let fromDepSch := depSch.flatMap (fun (_, ds) => samplePool fuel ds)
+              padded ++ withPname ++ fromDepSch
+        let extraArrUniq :=
+          if uniq then
+            arrs.filter (fun | .arr xs => allUniqueJsonB xs | _ => true)
+          else arrs
+        fromEnum ++ sc ++ extraArrUniq ++ objs
+    (raw.filter (fun v => validate s v && v.uniqueKeys)).take 24
 
-/-- A value `old` accepts and `new` rejects, with unique object keys, according to the validator. -/
+/-- Executable check that `w` is a genuine JSON counterexample to `Compatible a b`. -/
 def IsWitness (a b : Schema) (w : JVal) : Bool :=
   validate a w && !validate b w && w.uniqueKeys
 
-/-- Decide compatibility of `old` and `new`: proved sound in both directions. -/
+/-- Constructive candidate witnesses for `Accepts a w ∧ ¬ Accepts b w` (fuel-bounded). -/
+def candidatesFuel (fuel : Nat) (a b : Schema) : List JVal :=
+  match fuel with
+  | 0 => []
+  | fuel + 1 =>
+    let direct := samplePool (min fuel 4) a
+    let structured : List JVal :=
+      match a, b with
+      | .anyOf xs, _ => xs.flatMap (fun x => candidatesFuel fuel x b)
+      | .oneOf xs, _ => xs.flatMap (fun x => candidatesFuel fuel x b)
+      | .allOf xs, _ =>
+        let merged := match mergeAtomList xs with | some m => candidatesFuel fuel m b | none => []
+        merged ++ xs.flatMap (fun x => candidatesFuel fuel x b)
+      | _, .allOf ys => ys.flatMap (fun y => candidatesFuel fuel a y)
+      | _, .anyOf ys => ys.flatMap (fun y => candidatesFuel fuel a y)
+      | _, .oneOf ys => ys.flatMap (fun y => candidatesFuel fuel a y)
+      | _, .not b' => samplePool (min fuel 4) b'
+      | .not _, _ =>
+        samplePool (min fuel 4) (.not b) ++
+        [.null, .bool true, .bool false, .num 0, .num 1, .num (-1), .num (1/2),
+         .str "", .str "a", .arr [], .obj []]
+      | .cond ifA thenA elseA, _ =>
+        (match thenA with | some t => candidatesFuel fuel t b | none => []) ++
+        (match elseA with | some e => candidatesFuel fuel e b | none => []) ++
+        candidatesFuel fuel ifA b
+      | _, .cond ifB thenB elseB =>
+        (match thenB with | some t => candidatesFuel fuel a t | none => []) ++
+        (match elseB with | some e => candidatesFuel fuel a e | none => []) ++
+        candidatesFuel fuel a ifB
+      | .atom b1 m1 e1 p1 i1 u1 _c1 pr1 r1 a1 min1 max1 pn1 dr1 _ds1,
+        .atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 _min2 max2 pn2 dr2 ds2 =>
+        let scDiff := scalarDiffCandidates b1 b2 m1 m2
+        let e1List := match e1 with | some es => es | none => []
+        let e2List := match e2 with | some es => es | none => []
+        -- Array counterexamples
+        let arrDiff : List JVal :=
+          if !b1.types.arr || b1.enum.isSome then []
+          else
+            let lo1 := b1.minItems.getD 0
+            let hi1 := b1.maxItems
+            let elemSample (i : Nat) : JVal :=
+              (samplePool (min fuel 3) (atomElemSchema p1 i1 i)).headD .null
+            let makeArrAt (n : Nat) (idx : Nat) (val : JVal) : JVal :=
+              .arr ((List.range n).map fun i => if i == idx then val else elemSample i)
+            -- Violate prefixItems / items at index idx
+            let maxIdx := max (max p1.length p2.length) (min lo1 4) + 1
+            let elemViolations := (List.range maxIdx).flatMap fun idx =>
+              let s1 := atomElemSchema p1 i1 idx
+              let s2 := atomElemSchema p2 i2 idx
+              let diffs := ((candidatesFuel fuel s1 s2).filter (IsWitness s1 s2)).take 3
+              let n := max lo1 (idx + 1)
+              if n ≤ maxCandidateLength && lenB b1.minItems hi1 n then
+                diffs.map (makeArrAt n idx)
+              else []
+            -- Violate uniqueItems (duplicate two identical elements)
+            let uniqViolations :=
+              if u2 && !u1 then
+                let n := max lo1 2
+                if n ≤ maxCandidateLength && lenB b1.minItems hi1 n then
+                  let e0 := elemSample 0
+                  [.arr (List.replicate n e0)]
+                else []
+              else []
+            -- Violate length bounds (minItems / maxItems)
+            let lenViolations :=
+              let lens :=
+                (match b2.minItems with | some m => if m > 0 then [m - 1] else [] | none => []) ++
+                (match b2.maxItems with | some m => [m + 1] | none => [])
+              (lens.filter (fun n => n ≤ maxCandidateLength && lenB b1.minItems hi1 n)).map fun n =>
+                .arr ((List.range n).map elemSample)
+            -- Violate contains
+            let contViolations :=
+              match c2 with
+              | none => []
+              | some (bc, _, bhi) =>
+                let s1i := i1.getD Schema.top
+                let nonMatches := ((candidatesFuel fuel s1i bc).filter (IsWitness s1i bc)).take 2
+                let matched := (samplePool (min fuel 3) bc).take 2
+                let n0 := max lo1 1
+                let tooFew :=
+                  if n0 ≤ maxCandidateLength && lenB b1.minItems hi1 n0 then
+                    nonMatches.map (fun v => .arr (List.replicate n0 v))
+                  else []
+                let tooMany :=
+                  match bhi with
+                  | none => []
+                  | some hi =>
+                    let n1 := max lo1 (hi + 1)
+                    if n1 ≤ maxCandidateLength && lenB b1.minItems hi1 n1 then
+                      matched.map (fun v => .arr (List.replicate n1 v))
+                    else []
+                tooFew ++ tooMany
+            elemViolations ++ uniqViolations ++ lenViolations ++ contViolations
+        -- Object counterexamples
+        let objDiff : List JVal :=
+          if !b1.types.obj || b1.enum.isSome then []
+          else
+            let allReq1 :=
+              let extra := dr1.flatMap fun (k, rs) => if r1.contains k then rs else []
+              (r1 ++ extra).eraseDups
+            let baseObj? : Option (List (String × JVal)) :=
+              allReq1.foldlM (fun acc k =>
+                match (samplePool (min fuel 3) (atomPropSchema pr1 a1 k)).head? with
+                | some v => some (setMember acc k v)
+                | none => none) []
+            match baseObj? with
+            | none => []
+            | some baseM =>
+              let knownKeys := (pr1.map Prod.fst ++ pr2.map Prod.fst ++ r1 ++ r2).eraseDups
+              -- Violate a property schema (existing or newly added)
+              let propViolations := knownKeys.flatMap fun k =>
+                let s1 := atomPropSchema pr1 a1 k
+                let s2 := atomPropSchema pr2 a2 k
+                (((candidatesFuel fuel s1 s2).filter (IsWitness s1 s2)).take 3).map
+                  (fun v => .obj (setMember baseM k v))
+              -- Violate additionalProperties with a fresh key
+              let extraKey := freshKey (knownKeys ++ baseM.map Prod.fst)
+              let addViolations :=
+                let s1 := a1.getD Schema.top
+                let s2 := a2.getD Schema.top
+                (((candidatesFuel fuel s1 s2).filter (IsWitness s1 s2)).take 3).map
+                  (fun v => .obj (setMember baseM extraKey v))
+              -- Violate minProperties / maxProperties
+              let propCountViolations :=
+                let maxTarget := match max2 with | some m => [m + 1] | none => []
+                let extraVal := (samplePool (min fuel 3) (a1.getD Schema.top)).headD .null
+                maxTarget.filterMap fun target =>
+                  if target ≤ maxCandidateLength && lenB min1 max1 target && target > baseM.length then
+                    let need := target - baseM.length
+                    let ks := freshKeys (knownKeys ++ baseM.map Prod.fst) need
+                    some (.obj (ks.foldl (fun acc k => setMember acc k extraVal) baseM))
+                  else none
+              -- Violate propertyNames
+              let pnameViolations :=
+                match pn2 with
+                | none => []
+                | some bp =>
+                  let s1 := pn1.getD (Schema.mkAtom { types := { Kinds.none with str := true } })
+                  let badKeys := (((candidatesFuel fuel s1 bp).filter (IsWitness s1 bp)).take 3).filterMap
+                    (fun | .str k => some k | _ => none)
+                  badKeys.filterMap fun k =>
+                    (samplePool (min fuel 3) (atomPropSchema pr1 a1 k)).head?.map fun v =>
+                      .obj (setMember baseM k v)
+              -- Violate dependentRequired / dependentSchemas
+              let depViolations :=
+                let drKeys := dr2.map Prod.fst ++ ds2.map Prod.fst
+                drKeys.eraseDups.filterMap fun k =>
+                  (samplePool (min fuel 3) (atomPropSchema pr1 a1 k)).head?.map fun v =>
+                    .obj (setMember baseM k v)
+              [.obj baseM] ++ propViolations ++ addViolations ++ propCountViolations ++
+                pnameViolations ++ depViolations
+        scDiff ++ e1List ++ e2List ++ arrDiff ++ objDiff
+    direct ++ structured
+
+/-- Constructive candidate generator for `check`. -/
+def candidates (a b : Schema) : List JVal :=
+  candidatesFuel 5 a b
+
+/-- Sound compatibility checker:
+1. try `subsumes a b` → `compatible`;
+2. try constructive counterexamples verified by `IsWitness` → `incompatible w`;
+3. otherwise `unknown`. -/
 def check (a b : Schema) : Verdict :=
   if subsumes a b then .compatible
   else
@@ -267,60 +619,42 @@ def check (a b : Schema) : Verdict :=
     | some w => .incompatible w
     | none => .unknown
 
-/-- Soundness of `compatible`: every value the old schema accepts is accepted
-by the new schema. -/
-theorem check_compatible_sound {old new : Schema} (h : check old new = .compatible) :
-    ∀ v, Accepts old v → Accepts new v := by
+theorem check_compatible_sound {a b : Schema} (h : check a b = .compatible) :
+    Compatible a b := by
   unfold check at h
   split at h
-  · exact subsumes_sound (by assumption)
-  · split at h <;> simp at h
+  · exact subsumes_sound ‹_›
+  · cases hfind : (candidates a b).find? (IsWitness a b) <;> simp [hfind] at h
 
-/-- Correctness of counterexamples: a returned witness is accepted by the old
-schema and rejected by the new schema. -/
-theorem check_incompatible_sound {old new : Schema} {w : JVal}
-    (h : check old new = .incompatible w) : Accepts old w ∧ ¬ Accepts new w := by
+theorem check_incompatible_sound {a b : Schema} {w : JVal}
+    (h : check a b = .incompatible w) : Accepts a w ∧ ¬ Accepts b w := by
   unfold check at h
   split at h
-  · simp at h
-  · split at h
-    · rename_i w' hw
-      simp only [Verdict.incompatible.injEq] at h
-      subst h
-      have := List.find?_some hw
-      simp only [IsWitness, Bool.and_eq_true, Bool.not_eq_true'] at this
-      refine ⟨(validate_iff _ _).1 this.1.1, fun hn => ?_⟩
-      have := (validate_iff _ _).2 hn
-      simp_all
-    · simp at h
+  · cases h
+  · cases hfind : (candidates a b).find? (IsWitness a b) with
+    | none => simp [hfind] at h
+    | some u =>
+      simp [hfind] at h
+      cases h
+      have hw : IsWitness a b w = true := List.find?_some hfind
+      simp only [IsWitness, Bool.and_eq_true, Bool.not_eq_true'] at hw
+      refine ⟨(validate_iff a w).1 hw.1.1, fun hb => ?_⟩
+      have := (validate_iff b w).2 hb
+      rw [hw.1.2] at this
+      cases this
 
-/-- Every returned counterexample has unique keys in all objects. -/
-theorem check_incompatible_uniqueKeys {old new : Schema} {w : JVal}
-    (h : check old new = .incompatible w) : w.uniqueKeys = true := by
+theorem check_incompatible_uniqueKeys {a b : Schema} {w : JVal}
+    (h : check a b = .incompatible w) : w.uniqueKeys = true := by
   unfold check at h
   split at h
-  · simp at h
-  · split at h
-    · rename_i w' hw
-      simp only [Verdict.incompatible.injEq] at h
-      subst h
-      have := List.find?_some hw
-      simp only [IsWitness, Bool.and_eq_true] at this
-      exact this.2
-    · simp at h
-
-/-- An `incompatible` verdict refutes compatibility. -/
-theorem check_incompatible_not_compatible {old new : Schema} {w : JVal}
-    (h : check old new = .incompatible w) : ¬ Compatible old new := by
-  intro hc
-  obtain ⟨ho, hn⟩ := check_incompatible_sound h
-  exact hn (hc w ho)
-
-/-- The verdict never contradicts the specification: `compatible` implies
-`Compatible`, and `incompatible` implies its negation. -/
-theorem check_sound (old new : Schema) :
-    (check old new = .compatible → Compatible old new) ∧
-    (∀ w, check old new = .incompatible w → Accepts old w ∧ ¬ Accepts new w) :=
-  ⟨check_compatible_sound, fun _ h => check_incompatible_sound h⟩
+  · cases h
+  · cases hfind : (candidates a b).find? (IsWitness a b) with
+    | none => simp [hfind] at h
+    | some u =>
+      simp [hfind] at h
+      cases h
+      have hw : IsWitness a b w = true := List.find?_some hfind
+      simp only [IsWitness, Bool.and_eq_true] at hw
+      exact hw.2
 
 end SchemaFits

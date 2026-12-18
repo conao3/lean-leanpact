@@ -1,20 +1,28 @@
 import SchemaFits
 
--- Main theorems.
+/-!
+# Axiom audit
+
+Every theorem in `SchemaFits` is printed with `#print axioms` here.
+Only `propext`, `Classical.choice`, and `Quot.sound` are permitted.
+-/
+
+#print axioms SchemaFits.mem_of_lookup_eq_some
+#print axioms SchemaFits.sizeOf_lt_of_mem
+#print axioms SchemaFits.sizeOf_snd_lt_of_mem
 #print axioms SchemaFits.check_compatible_sound
 #print axioms SchemaFits.check_incompatible_sound
 #print axioms SchemaFits.check_incompatible_uniqueKeys
-#print axioms SchemaFits.check_incompatible_not_compatible
-#print axioms SchemaFits.check_sound
--- Validator agreement.
-#print axioms SchemaFits.validate_iff
-#print axioms SchemaFits.scalarB_iff
-#print axioms SchemaFits.enumB_iff
-#print axioms SchemaFits.Prim.matches_iff
-#print axioms SchemaFits.lowerB_iff
-#print axioms SchemaFits.upperB_iff
-#print axioms SchemaFits.lenB_iff
--- Subsumption and domain normalization.
+#print axioms SchemaFits.Examples.age_17_to_18
+#print axioms SchemaFits.Examples.age_17_to_18_witness
+#print axioms SchemaFits.Examples.age_18_to_17
+#print axioms SchemaFits.Examples.age_18_to_17_compatible
+#print axioms SchemaFits.Examples.newly_required
+#print axioms SchemaFits.Examples.dropped_requirement
+#print axioms SchemaFits.Examples.nested_user_widening
+#print axioms SchemaFits.Examples.array_widening
+#print axioms SchemaFits.Examples.multipleOf_6_implies_3
+#print axioms SchemaFits.Examples.allOf_to_anyOf
 #print axioms SchemaFits.rat_eq_intCast_of_den_eq_one
 #print axioms SchemaFits.rat_ceil_sub_one_lt
 #print axioms SchemaFits.rat_le_intCast_iff_ceil_le
@@ -41,20 +49,54 @@ import SchemaFits
 #print axioms SchemaFits.strKindSub_sound
 #print axioms SchemaFits.arrKindSub_sound
 #print axioms SchemaFits.scalarSub_sound
-#print axioms SchemaFits.lookup_mem
-#print axioms SchemaFits.objEmpty_sound
-#print axioms SchemaFits.objSub_prop
-#print axioms SchemaFits.objSub_required
-#print axioms SchemaFits.subsumes_sound
 #print axioms SchemaFits.nodup_length_le_of_subset
 #print axioms SchemaFits.nodup_map_of_inj
 #print axioms SchemaFits.exists_int_not_in_prims
 #print axioms SchemaFits.exists_frac_not_in_prims
 #print axioms SchemaFits.scalarSub_complete
--- Kernel-evaluated examples.
-#print axioms SchemaFits.Examples.age_17_to_18
-#print axioms SchemaFits.Examples.age_17_to_18_witness
-#print axioms SchemaFits.Examples.age_18_to_17
-#print axioms SchemaFits.Examples.age_18_to_17_compatible
-#print axioms SchemaFits.Examples.newly_required
-#print axioms SchemaFits.Examples.dropped_requirement
+#print axioms SchemaFits.Kinds.inter_allows
+#print axioms SchemaFits.meetLowerOpt_sound
+#print axioms SchemaFits.meetUpperOpt_sound
+#print axioms SchemaFits.meetLen_sound
+#print axioms SchemaFits.mergeScalar_sound
+#print axioms SchemaFits.accepts_top
+#print axioms SchemaFits.andOptSchema_sound
+#print axioms SchemaFits.lookup_map_pair
+#print axioms SchemaFits.lookup_isSome_iff_mem_map_fst
+#print axioms SchemaFits.mergeTwoAtoms_sound
+#print axioms SchemaFits.mergeAtomList_sound
+#print axioms SchemaFits.multipleOfSub_sound
+#print axioms SchemaFits.countSat_mono
+#print axioms SchemaFits.jsonEq_trans
+#print axioms SchemaFits.jsonEqList_trans
+#print axioms SchemaFits.jsonEqObjHas_trans
+#print axioms SchemaFits.jsonEqObjHas_lift
+#print axioms SchemaFits.jsonEqObjSub_trans
+#print axioms SchemaFits.scalarAccepts_withoutObj
+#print axioms SchemaFits.nodup_reverse_list
+#print axioms SchemaFits.nodup_eraseDups_list
+#print axioms SchemaFits.required_le_eraseDups_keys
+#print axioms SchemaFits.allUniqueJson_of_length_le_one
+#print axioms SchemaFits.countSat_congr_iff
+#print axioms SchemaFits.countSat_unique
+#print axioms SchemaFits.countSat_exists_of_dec
+#print axioms SchemaFits.countSat_exists_accepts
+#print axioms SchemaFits.countSat_one_of_unique
+#print axioms SchemaFits.mem_of_countSat_pos
+#print axioms SchemaFits.subsumesF_sound_all
+#print axioms SchemaFits.subsumes_sound
+#print axioms SchemaFits.lowerB_iff
+#print axioms SchemaFits.upperB_iff
+#print axioms SchemaFits.lenB_iff
+#print axioms SchemaFits.multipleOfB_iff
+#print axioms SchemaFits.Prim.matches_iff
+#print axioms SchemaFits.enumB_iff
+#print axioms SchemaFits.scalarB_iff
+#print axioms SchemaFits.jsonEqB_iff
+#print axioms SchemaFits.jsonEqListB_iff
+#print axioms SchemaFits.jsonEqObjSubB_iff
+#print axioms SchemaFits.jsonEqObjHasB_iff
+#print axioms SchemaFits.allUniqueJsonB_iff
+#print axioms SchemaFits.countP_eq_iff_countSat
+#print axioms SchemaFits.countSat_iff_congr
+#print axioms SchemaFits.validate_iff

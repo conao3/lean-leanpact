@@ -12,14 +12,15 @@ schemas (stated in the model, not as JSON text).
 namespace SchemaFits.Examples
 
 /-- `{"type": "integer", "minimum": n}` as a property schema. -/
-def intAtLeast (n : Int) : Scalar :=
-  { types := { Kinds.none with int := true }, lower := some ⟨n, false⟩ }
+def intAtLeast (n : Int) : Schema :=
+  Schema.mkAtom { types := { Kinds.none with int := true }, lower := some ⟨n, false⟩ }
 
 /-- `{"type": "object", "properties": {"age": intAtLeast n}, "required": ["age"]}`. -/
 def ageSchema (n : Int) : Schema :=
-  { base := { types := { Kinds.none with obj := true } },
-    props := [("age", intAtLeast n)],
-    required := ["age"] }
+  Schema.mkAtom
+    (base := { types := { Kinds.none with obj := true } })
+    (props := [("age", intAtLeast n)])
+    (required := ["age"])
 
 /-- Raising the minimum age from 17 to 18 breaks `{"age": 17}`. -/
 theorem age_17_to_18 :
@@ -34,7 +35,7 @@ theorem age_17_to_18_witness :
 
 /-- Lowering the minimum age from 18 to 17 is compatible. -/
 theorem age_18_to_17 : check (ageSchema 18) (ageSchema 17) = .compatible := by
-  rfl
+  with_unfolding_all rfl
 
 /-- Hence every instance of the old schema is an instance of the new one. -/
 theorem age_18_to_17_compatible : Compatible (ageSchema 18) (ageSchema 17) :=
@@ -42,10 +43,11 @@ theorem age_18_to_17_compatible : Compatible (ageSchema 18) (ageSchema 17) :=
 
 /-- Making an optional member required. -/
 def nameEmail (req : List String) : Schema :=
-  { base := { types := { Kinds.none with obj := true } },
-    props := [("name", { types := { Kinds.none with str := true } }),
-              ("email", { types := { Kinds.none with str := true } })],
-    required := req }
+  Schema.mkAtom
+    (base := { types := { Kinds.none with obj := true } })
+    (props := [("name", Schema.mkAtom { types := { Kinds.none with str := true } }),
+               ("email", Schema.mkAtom { types := { Kinds.none with str := true } })])
+    (required := req)
 
 /-- A newly required member is reported with a minimal old instance. -/
 theorem newly_required :
@@ -56,6 +58,43 @@ theorem newly_required :
 /-- Dropping a requirement is compatible. -/
 theorem dropped_requirement :
     check (nameEmail ["name", "email"]) (nameEmail ["name"]) = .compatible := by
-  rfl
+  with_unfolding_all rfl
+
+/-- Nested object schema widening (`user.age >= 18` -> `user.age >= 0`). -/
+def nestedUser (n : Int) : Schema :=
+  Schema.mkAtom
+    (base := { types := { Kinds.none with obj := true } })
+    (props := [("user", ageSchema n)])
+    (required := ["user"])
+
+theorem nested_user_widening :
+    check (nestedUser 18) (nestedUser 0) = .compatible := by
+  with_unfolding_all rfl
+
+/-- Array schema widening (`items: integer >= 10` -> `items: integer >= 0`). -/
+def intArrayAtLeast (n : Int) : Schema :=
+  Schema.mkAtom
+    (base := { types := { Kinds.none with arr := true } })
+    (items := some (intAtLeast n))
+
+theorem array_widening :
+    check (intArrayAtLeast 10) (intArrayAtLeast 0) = .compatible := by
+  with_unfolding_all rfl
+
+/-- `multipleOf`: multiples of 6 are multiples of 3. -/
+def multSchema (m : Rat) : Schema :=
+  Schema.mkAtom
+    (base := { types := { Kinds.none with int := true } })
+    (multipleOf := some m)
+
+theorem multipleOf_6_implies_3 :
+    check (multSchema 6) (multSchema 3) = .compatible := by
+  with_unfolding_all rfl
+
+/-- Composition: `allOf [A, B]` is subsumed by `anyOf [B, C]`. -/
+theorem allOf_to_anyOf :
+    check (.allOf [intAtLeast 10, multSchema 2]) (.anyOf [multSchema 2, intAtLeast 100]) =
+      .compatible := by
+  with_unfolding_all rfl
 
 end SchemaFits.Examples

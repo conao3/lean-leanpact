@@ -10,9 +10,11 @@ It is **not** covered by the main theorems: the theorems speak about
 Schema 2020-12 documents onto them faithfully. The CLI tests and the
 cross-check against an independent validator exercise this boundary.
 
-The translation is conservative: any keyword it does not understand is
-reported as unsupported, and the CLI then answers `unknown` instead of
-ignoring the keyword.
+The translation is conservative: any keyword or feature it does not understand
+(such as `pattern`, `patternProperties`, `unevaluatedProperties`, remote `$ref`,
+cyclic `$ref`, or depth limits) is reported as unsupported, and the CLI then
+answers `unknown` (exit code 2) instead of silently ignoring it. Malformed JSON
+Schema syntax is reported as an error (exit code 3).
 -/
 
 open Lean
@@ -22,6 +24,9 @@ namespace SchemaFits.JsonFront
 /-- Maximum decimal exponent allowed when converting between JSON numbers and `Rat`
 to prevent out-of-memory blowups on extreme exponents. -/
 def maxDecimalExponent : Nat := 10000
+
+/-- Maximum recursion / `$ref` expansion depth when parsing a JSON Schema. -/
+def maxSchemaDepth : Nat := 64
 
 /-- Strip all factors of `p` from `n`, returning `(count, remainder)`. -/
 def stripFactor (p : Nat) (n : Nat) : Nat × Nat :=
@@ -94,18 +99,71 @@ mutual
 end
 
 /-- The schema parser's monad: errors are invalid input, the state collects
-the JSON Pointers of unsupported keywords. -/
+the JSON Pointers (with reasons) of unsupported keywords/features. -/
 abbrev P := StateT (Array String) (Except String)
 
-/-- Record an unsupported keyword. -/
+/-- Record an unsupported keyword or feature. -/
 def unsupported (path : String) : P Unit := modify (·.push path)
 
-/-- Escape a JSON Pointer reference token. -/
+/-- Escape a JSON Pointer reference token (RFC 6901). -/
 def escapeToken (s : String) : String :=
   (s.replace "~" "~0").replace "/" "~1"
 
-/-- Keywords that carry no validation meaning in JSON Schema 2020-12 when no
-`$ref` is used (annotations, identifiers and definitions). -/
+/-- Decode a single hex digit. -/
+private def hexVal (c : Char) : Option Nat :=
+  if '0' ≤ c && c ≤ '9' then some (c.toNat - '0'.toNat)
+  else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 'a'.toNat + 10)
+  else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 'A'.toNat + 10)
+  else none
+
+/-- Percent-decode a URI fragment component (for RFC 6901 URI fragment JSON Pointers). -/
+def percentDecode (s : String) : Option String :=
+  go s.toList []
+where
+  go : List Char → List UInt8 → Option String
+    | [], acc => String.fromUTF8? (ByteArray.mk acc.reverse.toArray)
+    | '%' :: h1 :: h2 :: rest, acc =>
+      match hexVal h1, hexVal h2 with
+      | some v1, some v2 => go rest (UInt8.ofNat (v1 * 16 + v2) :: acc)
+      | _, _ => none
+    | '%' :: _, _ => none
+    | c :: rest, acc =>
+      let bytes := (String.singleton c).toUTF8.toList.reverse
+      go rest (bytes ++ acc)
+
+/-- Unescape a JSON Pointer reference token (RFC 6901: `~1` -> `/`, `~0` -> `~`). -/
+def unescapeToken (s : String) : Option String :=
+  go s.toList []
+where
+  go : List Char → List Char → Option String
+    | [], acc => some (String.ofList acc.reverse)
+    | '~' :: '1' :: rest, acc => go rest ('/' :: acc)
+    | '~' :: '0' :: rest, acc => go rest ('~' :: acc)
+    | '~' :: _, _ => none
+    | c :: rest, acc => go rest (c :: acc)
+
+/-- Resolve a local JSON Pointer (`""` or `"/a/b/0"`) inside `root`. -/
+def resolvePointer (root : Json) (ptr : String) : Option Json :=
+  if ptr.isEmpty then some root
+  else if !ptr.startsWith "/" then none
+  else
+    let rawTokens := (ptr.drop 1).toString.splitOn "/"
+    rawTokens.foldlM (fun cur rawTok => do
+      let tok ← unescapeToken rawTok
+      match cur with
+      | .obj kvs => kvs.get? tok
+      | .arr xs =>
+        -- RFC 6901: array index has no leading zeros (except "0")
+        if tok == "0" then xs[0]?
+        else if tok.startsWith "0" then none
+        else
+          match tok.toNat? with
+          | some idx => xs[idx]?
+          | none => none
+      | _ => none) root
+
+/-- Keywords that carry no validation meaning in JSON Schema 2020-12
+(annotations, identifiers, metadata, and definition containers). -/
 def annotationKeywords : List String :=
   ["$id", "$anchor", "$comment", "$defs", "definitions", "title", "description",
    "default", "examples", "deprecated", "readOnly", "writeOnly", "format",
@@ -124,158 +182,380 @@ def kindsOfName (path : String) : String → P Kinds
   | "string" => pure { Kinds.none with str := true }
   | "array" => pure { Kinds.none with arr := true }
   | "object" => pure { Kinds.none with obj := true }
-  | other => throw s!"{path}: unknown type name {other.quote}"
+  | other => throw s!"{path}: unknown type name '{other}'"
 
-/-- Union of kind sets. -/
-def Kinds.union (a b : Kinds) : Kinds :=
-  ⟨a.null || b.null, a.bool || b.bool, a.int || b.int, a.frac || b.frac, a.str || b.str,
-   a.arr || b.arr, a.obj || b.obj⟩
+/-- Union of two `Kinds` bitsets. -/
+def kindsUnion (a b : Kinds) : Kinds :=
+  ⟨a.null || b.null, a.bool || b.bool, a.int || b.int, a.frac || b.frac,
+   a.str || b.str, a.arr || b.arr, a.obj || b.obj⟩
 
-/-- Parse the `type` keyword. -/
+/-- Parse a `type` value (string or non-empty array of unique strings). -/
 def parseType (path : String) : Json → P Kinds
   | .str s => kindsOfName path s
   | .arr xs => do
-    if xs.isEmpty then throw s!"{path}: type must not be an empty array"
-    let mut t := Kinds.none
+    if xs.isEmpty then throw s!"{path}: empty type array"
+    let mut k := Kinds.none
     let mut seen : List String := []
     for x in xs do
       match x with
       | .str s =>
-        if seen.contains s then throw s!"{path}: duplicate type entry {s.quote}"
-        seen := seen ++ [s]
-        t := Kinds.union t (← kindsOfName path s)
-      | _ => throw s!"{path}: type entries must be strings"
-    pure t
-  | _ => throw s!"{path}: type must be a string or an array of strings"
+        if seen.contains s then throw s!"{path}: duplicate type entry '{s}'"
+        seen := s :: seen
+        k := kindsUnion k (← kindsOfName path s)
+      | _ => throw s!"{path}: type array elements must be strings"
+    pure k
+  | _ => throw s!"{path}: expected a type name or an array of type names"
 
-/-- Parse a primitive `enum`/`const` value; arrays and objects are unsupported. -/
-def parsePrim (path : String) : Json → P (Option Prim)
-  | .null => pure (some .null)
-  | .bool b => pure (some (.bool b))
-  | .num n => pure (some (.num (ratOfJsonNumber n)))
-  | .str s => pure (some (.str s))
-  | _ => do unsupported path; pure none
-
-/-- Intersect an existing `enum` constraint with a new one. -/
-def meetEnum : Option (List Prim) → List Prim → List Prim
-  | none, ys => ys
-  | some xs, ys => xs.filter (· ∈ ys)
-
-/-- Combine two lower bounds into the stronger one. -/
-def meetLower : Option Bound → Bound → Bound
-  | none, y => y
-  | some x, y =>
-    if x.val < y.val then y else if y.val < x.val then x else ⟨x.val, x.excl || y.excl⟩
-
-/-- Combine two upper bounds into the stronger one. -/
-def meetUpper : Option Bound → Bound → Bound
-  | none, y => y
-  | some x, y =>
-    if y.val < x.val then y else if x.val < y.val then x else ⟨x.val, x.excl || y.excl⟩
-
-/-- Parse a number-valued keyword. -/
+/-- Parse a JSON number as an exact `Rat`, guarding against huge exponents. -/
 def parseNum (path : String) : Json → P Rat
-  | .num n => pure (ratOfJsonNumber n)
+  | .num n =>
+    match ratOfJsonNumber? n with
+    | some q => pure q
+    | none => do
+      unsupported s!"{path} (exponent {n.exponent} exceeds limit {maxDecimalExponent})"
+      pure 0
   | _ => throw s!"{path}: expected a number"
 
-/-- Parse a non-negative-integer-valued keyword. -/
-def parseNat (path : String) (j : Json) : P Nat := do
-  let q ← parseNum path j
-  if q.den = 1 ∧ 0 ≤ q.num then pure q.num.toNat
-  else throw s!"{path}: expected a non-negative integer"
+/-- Parse a non-negative integer keyword (`minLength`, `maxItems`, `minContains`, ...). -/
+def parseNat (path : String) : Json → P Nat
+  | .num n => do
+    let q ← parseNum path (.num n)
+    if q.den != 1 || q.num < 0 then
+      throw s!"{path}: expected a non-negative integer"
+    pure q.num.toNat
+  | _ => throw s!"{path}: expected a non-negative integer"
 
-/-- Keywords handled by `parseSchema` at the root rather than here. -/
-def objectKeywords : List String := ["properties", "required", "additionalProperties"]
+/-- Stronger of two lower bounds (used when both `minimum` and `exclusiveMinimum`
+appear in the same schema object). -/
+def strongerLower (a b : Bound) : Bound :=
+  if a.val < b.val then b
+  else if b.val < a.val then a
+  else ⟨a.val, a.excl || b.excl⟩
 
-/-- Parse the value-level keywords of a schema object. With `root`, the
-object keywords are left to the caller and `$schema` is checked. -/
-def parseScalarObj (path : String) (kvs : List (String × Json)) (root : Bool) : P Scalar := do
-  let mut s : Scalar := {}
-  for (k, v) in kvs do
-    let p := path ++ "/" ++ escapeToken k
-    match k with
-    | "type" => s := { s with types := ← parseType p v }
-    | "enum" =>
-      match v with
-      | .arr xs =>
-        let mut ps : List Prim := []
-        let mut ok := true
-        for x in xs do
-          match ← parsePrim p x with
-          | some e => ps := ps ++ [e]
-          | none => ok := false
-        if ok then s := { s with enum := some (meetEnum s.enum ps) }
-      | _ => throw s!"{p}: enum must be an array"
-    | "const" =>
-      match ← parsePrim p v with
-      | some e => s := { s with enum := some (meetEnum s.enum [e]) }
+/-- Stronger of two upper bounds. -/
+def strongerUpper (a b : Bound) : Bound :=
+  if b.val < a.val then b
+  else if a.val < b.val then a
+  else ⟨a.val, a.excl || b.excl⟩
+
+/-- Try to convert a JSON value to a `Prim` (returns `none` for arrays and objects). -/
+def parsePrim? (path : String) : Json → P (Option Prim)
+  | .null => pure (some .null)
+  | .bool b => pure (some (.bool b))
+  | .num n => do
+    let q ← parseNum path (.num n)
+    pure (some (.num q))
+  | .str s => pure (some (.str s))
+  | .arr _ | .obj _ => pure none
+
+/-- Convert a JSON value into `JVal` inside `P`. -/
+def parseJValP (path : String) (j : Json) : P JVal :=
+  match toJVal maxSchemaDepth j with
+  | .ok v => pure v
+  | .error e => throw s!"{path}: {e}"
+
+/-- Parse `required` or one `dependentRequired` entry: an array of unique strings. -/
+def parseStringArray (path : String) : Json → P (List String)
+  | .arr xs => do
+    let mut out : List String := []
+    for x in xs do
+      match x with
+      | .str s =>
+        if out.contains s then throw s!"{path}: duplicate entry '{s}'"
+        out := out ++ [s]
+      | _ => throw s!"{path}: elements must be strings"
+    pure out
+  | _ => throw s!"{path}: expected an array of strings"
+
+/-- Parse a JSON Schema 2020-12 document recursively with local `$ref` resolution. -/
+def parseSchemaRec (fuel : Nat) (root : Json) (visiting : List String) (path : String) (j : Json) :
+    P Schema := do
+  match fuel with
+  | 0 =>
+    unsupported s!"{path} (schema depth or $ref expansion limit {maxSchemaDepth} exceeded)"
+    pure Schema.top
+  | fuel' + 1 =>
+    match j with
+    | .bool true => pure Schema.top
+    | .bool false => pure Schema.bot
+    | .obj kvs =>
+      -- Check `$ref` first; in JSON Schema 2020-12 sibling keywords apply alongside `$ref`.
+      let mut refSchema : Option Schema := none
+      match kvs.get? "$ref" with
       | none => pure ()
-    | "minimum" => s := { s with lower := some (meetLower s.lower ⟨← parseNum p v, false⟩) }
-    | "exclusiveMinimum" =>
-      s := { s with lower := some (meetLower s.lower ⟨← parseNum p v, true⟩) }
-    | "maximum" => s := { s with upper := some (meetUpper s.upper ⟨← parseNum p v, false⟩) }
-    | "exclusiveMaximum" =>
-      s := { s with upper := some (meetUpper s.upper ⟨← parseNum p v, true⟩) }
-    | "minLength" => s := { s with minLength := some (← parseNat p v) }
-    | "maxLength" => s := { s with maxLength := some (← parseNat p v) }
-    | "minItems" => s := { s with minItems := some (← parseNat p v) }
-    | "maxItems" => s := { s with maxItems := some (← parseNat p v) }
-    | "$schema" =>
-      match v with
-      | .str uri => if !(root && draft2020.contains uri) then unsupported p
-      | _ => throw s!"{p}: $schema must be a string"
-    | _ =>
-      if root && k ∈ objectKeywords then pure ()
-      else if k ∈ annotationKeywords || k.startsWith "x-" then pure ()
-      else unsupported p
-  pure s
+      | some (.str refStr) =>
+        if !refStr.startsWith "#" then
+          unsupported s!"{path}/$ref (non-local $ref '{refStr}')"
+        else
+          let frag := (refStr.drop 1).toString
+          match percentDecode frag with
+          | none => throw s!"{path}/$ref: invalid percent-encoding in '{refStr}'"
+          | some decoded =>
+            if !decoded.isEmpty && !decoded.startsWith "/" then
+              unsupported s!"{path}/$ref (anchor $ref '{refStr}' not supported)"
+            else if visiting.contains decoded then
+              unsupported s!"{path}/$ref (cyclic $ref '{refStr}')"
+            else
+              match resolvePointer root decoded with
+              | none => throw s!"{path}/$ref: unresolved JSON Pointer '{refStr}'"
+              | some target =>
+                let rs ← parseSchemaRec fuel' root (decoded :: visiting)
+                  (if decoded.isEmpty then "#" else s!"#{decoded}") target
+                refSchema := some rs
+      | some _ => throw s!"{path}/$ref: expected a string"
 
-/-- Parse a property or `additionalProperties` schema. -/
-def parseSubschema (path : String) : Json → P Scalar
-  | .bool true => pure Scalar.top
-  | .bool false => pure Scalar.bot
-  | .obj m => parseScalarObj path m.toList false
-  | _ => throw s!"{path}: a schema must be an object or a boolean"
+      let mut types : Kinds := {}
+      let mut lower : Option Bound := none
+      let mut upper : Option Bound := none
+      let mut minLength : Option Nat := none
+      let mut maxLength : Option Nat := none
+      let mut minItems : Option Nat := none
+      let mut maxItems : Option Nat := none
+      let mut primEnum : Option (List Prim) := none
+      let mut enumAny : Option (List JVal) := none
+      let mut extraConstraints : List Schema := []
+      let mut mult : Option Rat := none
+      let mut pref : List Schema := []
+      let mut items : Option Schema := none
+      let mut uniq : Bool := false
+      let mut containsSchema : Option Schema := none
+      let mut minContains : Option Nat := none
+      let mut maxContains : Option Nat := none
+      let mut props : List (String × Schema) := []
+      let mut req : List String := []
+      let mut add : Option Schema := none
+      let mut minP : Option Nat := none
+      let mut maxP : Option Nat := none
+      let mut pnames : Option Schema := none
+      let mut depReq : List (String × List String) := []
+      let mut depSch : List (String × Schema) := []
+      let mut ifS : Option Schema := none
+      let mut thenS : Option Schema := none
+      let mut elseS : Option Schema := none
+      let mut hasAtomConstraint : Bool := false
 
-/-- Parse a root schema. -/
-def parseSchemaM : Json → P Schema
-  | .bool true => pure {}
-  | .bool false => pure { base := Scalar.bot }
-  | .obj m => do
-    let kvs := m.toList
-    let base ← parseScalarObj "#" kvs true
-    let mut s : Schema := { base }
-    for (k, v) in kvs do
-      match k with
-      | "properties" =>
-        match v with
-        | .obj pm =>
-          let mut props := []
-          for (name, ps) in pm.toList do
-            props := props ++ [(name, ← parseSubschema ("#/properties/" ++ escapeToken name) ps)]
-          s := { s with props }
-        | _ => throw "#/properties: must be an object"
-      | "required" =>
-        match v with
-        | .arr xs =>
-          let mut req := []
-          for x in xs do
-            match x with
-            | .str name =>
-              if req.contains name then throw s!"#/required: duplicate entry {name.quote}"
-              req := req ++ [name]
-            | _ => throw "#/required: entries must be strings"
-          s := { s with required := req }
-        | _ => throw "#/required: must be an array"
-      | "additionalProperties" =>
-        s := { s with additional := ← parseSubschema "#/additionalProperties" v }
-      | _ => pure ()
-    pure s
-  | _ => throw "#: a schema must be an object or a boolean"
+      for (k, v) in kvs.toList do
+        let p := s!"{path}/{escapeToken k}"
+        match k with
+        | "$ref" => pure ()
+        | "$schema" =>
+          match v with
+          | .str u => if !draft2020.contains u then unsupported s!"{p} (draft '{u}')"
+          | _ => throw s!"{p}: expected a string"
+        | "type" =>
+          types ← parseType p v
+          hasAtomConstraint := true
+        | "minimum" =>
+          let b : Bound := ⟨← parseNum p v, false⟩
+          lower := some (match lower with | none => b | some a => strongerLower a b)
+          hasAtomConstraint := true
+        | "exclusiveMinimum" =>
+          let b : Bound := ⟨← parseNum p v, true⟩
+          lower := some (match lower with | none => b | some a => strongerLower a b)
+          hasAtomConstraint := true
+        | "maximum" =>
+          let b : Bound := ⟨← parseNum p v, false⟩
+          upper := some (match upper with | none => b | some a => strongerUpper a b)
+          hasAtomConstraint := true
+        | "exclusiveMaximum" =>
+          let b : Bound := ⟨← parseNum p v, true⟩
+          upper := some (match upper with | none => b | some a => strongerUpper a b)
+          hasAtomConstraint := true
+        | "multipleOf" =>
+          let m ← parseNum p v
+          if !(0 < m) then throw s!"{p}: multipleOf must be strictly positive"
+          mult := some m
+          hasAtomConstraint := true
+        | "minLength" =>
+          minLength := some (← parseNat p v)
+          hasAtomConstraint := true
+        | "maxLength" =>
+          maxLength := some (← parseNat p v)
+          hasAtomConstraint := true
+        | "minItems" =>
+          minItems := some (← parseNat p v)
+          hasAtomConstraint := true
+        | "maxItems" =>
+          maxItems := some (← parseNat p v)
+          hasAtomConstraint := true
+        | "uniqueItems" =>
+          match v with
+          | .bool b => uniq := b; hasAtomConstraint := true
+          | _ => throw s!"{p}: expected a boolean"
+        | "prefixItems" =>
+          match v with
+          | .arr xs =>
+            if xs.isEmpty then throw s!"{p}: prefixItems must be non-empty"
+            let mut ps : List Schema := []
+            for idx in [:xs.size] do
+              let s ← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!
+              ps := ps ++ [s]
+            pref := ps
+            hasAtomConstraint := true
+          | _ => throw s!"{p}: expected an array of schemas"
+        | "items" =>
+          match v with
+          | .arr _ => unsupported s!"{p} (draft-07 array items not supported; use prefixItems)"
+          | _ =>
+            items := some (← parseSchemaRec fuel' root visiting p v)
+            hasAtomConstraint := true
+        | "contains" =>
+          containsSchema := some (← parseSchemaRec fuel' root visiting p v)
+          hasAtomConstraint := true
+        | "minContains" =>
+          minContains := some (← parseNat p v)
+        | "maxContains" =>
+          maxContains := some (← parseNat p v)
+        | "enum" =>
+          match v with
+          | .arr xs =>
+            if xs.isEmpty then throw s!"{p}: enum must be non-empty"
+            let mut prims : List Prim := []
+            let mut allPrim := true
+            let mut vals : List JVal := []
+            for x in xs do
+              vals := vals ++ [← parseJValP p x]
+              match ← parsePrim? p x with
+              | some pr => prims := prims ++ [pr]
+              | none => allPrim := false
+            if allPrim && primEnum.isNone then
+              primEnum := some prims
+            else if enumAny.isNone then
+              enumAny := some vals
+            else
+              extraConstraints := extraConstraints ++ [Schema.mkAtom (enumAny := some vals)]
+            hasAtomConstraint := true
+          | _ => throw s!"{p}: expected an array"
+        | "const" =>
+          let jv ← parseJValP p v
+          match ← parsePrim? p v with
+          | some pr =>
+            if primEnum.isNone then primEnum := some [pr]
+            else extraConstraints := extraConstraints ++ [Schema.mkAtom { enum := some [pr] }]
+          | none =>
+            if enumAny.isNone then enumAny := some [jv]
+            else extraConstraints := extraConstraints ++ [Schema.mkAtom (enumAny := some [jv])]
+          hasAtomConstraint := true
+        | "properties" =>
+          match v with
+          | .obj ps =>
+            let mut out : List (String × Schema) := []
+            for (pk, pv) in ps.toList do
+              let s ← parseSchemaRec fuel' root visiting s!"{p}/{escapeToken pk}" pv
+              out := out ++ [(pk, s)]
+            props := out
+            hasAtomConstraint := true
+          | _ => throw s!"{p}: expected an object"
+        | "required" =>
+          req ← parseStringArray p v
+          hasAtomConstraint := true
+        | "additionalProperties" =>
+          add := some (← parseSchemaRec fuel' root visiting p v)
+          hasAtomConstraint := true
+        | "minProperties" =>
+          minP := some (← parseNat p v)
+          hasAtomConstraint := true
+        | "maxProperties" =>
+          maxP := some (← parseNat p v)
+          hasAtomConstraint := true
+        | "propertyNames" =>
+          pnames := some (← parseSchemaRec fuel' root visiting p v)
+          hasAtomConstraint := true
+        | "dependentRequired" =>
+          match v with
+          | .obj ds =>
+            let mut out : List (String × List String) := []
+            for (dk, dv) in ds.toList do
+              let rs ← parseStringArray s!"{p}/{escapeToken dk}" dv
+              out := out ++ [(dk, rs)]
+            depReq := out
+            hasAtomConstraint := true
+          | _ => throw s!"{p}: expected an object"
+        | "dependentSchemas" =>
+          match v with
+          | .obj ds =>
+            let mut out : List (String × Schema) := []
+            for (dk, dv) in ds.toList do
+              let s ← parseSchemaRec fuel' root visiting s!"{p}/{escapeToken dk}" dv
+              out := out ++ [(dk, s)]
+            depSch := out
+            hasAtomConstraint := true
+          | _ => throw s!"{p}: expected an object"
+        | "allOf" =>
+          match v with
+          | .arr xs =>
+            if xs.isEmpty then throw s!"{p}: allOf must be non-empty"
+            let mut subs : List Schema := []
+            for idx in [:xs.size] do
+              subs := subs ++ [← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!]
+            extraConstraints := extraConstraints ++ [.allOf subs]
+          | _ => throw s!"{p}: expected an array of schemas"
+        | "anyOf" =>
+          match v with
+          | .arr xs =>
+            if xs.isEmpty then throw s!"{p}: anyOf must be non-empty"
+            let mut subs : List Schema := []
+            for idx in [:xs.size] do
+              subs := subs ++ [← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!]
+            extraConstraints := extraConstraints ++ [.anyOf subs]
+          | _ => throw s!"{p}: expected an array of schemas"
+        | "oneOf" =>
+          match v with
+          | .arr xs =>
+            if xs.isEmpty then throw s!"{p}: oneOf must be non-empty"
+            let mut subs : List Schema := []
+            for idx in [:xs.size] do
+              subs := subs ++ [← parseSchemaRec fuel' root visiting s!"{p}/{idx}" xs[idx]!]
+            extraConstraints := extraConstraints ++ [.oneOf subs]
+          | _ => throw s!"{p}: expected an array of schemas"
+        | "not" =>
+          let ns ← parseSchemaRec fuel' root visiting p v
+          extraConstraints := extraConstraints ++ [.not ns]
+        | "if" =>
+          ifS := some (← parseSchemaRec fuel' root visiting p v)
+        | "then" =>
+          thenS := some (← parseSchemaRec fuel' root visiting p v)
+        | "else" =>
+          elseS := some (← parseSchemaRec fuel' root visiting p v)
+        | other =>
+          if !annotationKeywords.contains other && !other.startsWith "x-" then
+            unsupported p
 
-/-- Parse a root schema, returning the schema and the unsupported keywords.
-The schema is only meaningful when the unsupported list is empty. -/
+      -- Build conditional if `if` is present (`then`/`else` without `if` are no-ops in 2020-12).
+      match ifS with
+      | some condIf =>
+        if thenS.isSome || elseS.isSome then
+          extraConstraints := extraConstraints ++ [.cond condIf thenS elseS]
+      | none => pure ()
+
+      -- Build `contains` constraint (`minContains` defaults to 1; `minContains`/`maxContains`
+      -- without `contains` are no-ops in 2020-12).
+      let cont : Option (Schema × Nat × Option Nat) :=
+        match containsSchema with
+        | none => none
+        | some cs => some (cs, minContains.getD 1, maxContains)
+
+      let atomSchema : Schema :=
+        .atom
+          { types, lower, upper, minLength, maxLength, minItems, maxItems, enum := primEnum }
+          mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch
+
+      let mut parts : List Schema := []
+      if let some rs := refSchema then
+        parts := parts ++ [rs]
+      if hasAtomConstraint || (refSchema.isNone && extraConstraints.isEmpty) then
+        parts := parts ++ [atomSchema]
+      parts := parts ++ extraConstraints
+
+      match parts with
+      | [] => pure Schema.top
+      | [single] => pure single
+      | many => pure (.allOf many)
+    | _ => throw s!"{path}: schema must be a boolean or an object"
+
+/-- Parse a JSON Schema 2020-12 document. Returns the schema together with any
+unsupported keyword paths encountered. -/
 def parseSchema (j : Json) : Except String (Schema × Array String) :=
-  (parseSchemaM j).run #[]
+  (parseSchemaRec maxSchemaDepth j [] "#" j).run #[]
 
 end SchemaFits.JsonFront

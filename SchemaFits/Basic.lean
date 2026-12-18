@@ -1,9 +1,9 @@
 /-!
 # Core model
 
-This file defines the JSON value model, the normalized schema model, and the
-acceptance predicate `Accepts`. `Accepts` is a plain logical specification: it
-is written independently of the validator (`validate`) and of the
+This file defines the JSON value model, the recursive JSON Schema model, and
+the acceptance predicate `Accepts`. `Accepts` is a plain logical specification:
+it is written independently of the validator (`validate`) and of the
 compatibility check (`check`), and the main theorems relate both of them back
 to it.
 -/
@@ -22,7 +22,7 @@ inductive JVal where
   | obj (kvs : List (String × JVal))
   deriving Inhabited, Repr
 
-/-- A primitive JSON value, used by `enum` and `const`. -/
+/-- A primitive JSON value, used by scalar `enum` and `const`. -/
 inductive Prim where
   | null
   | bool (b : Bool)
@@ -58,6 +58,39 @@ mutual
   def JVal.uniqueKeysMembers : List (String × JVal) → Bool
     | [] => true
     | (_, x) :: xs => x.uniqueKeys && JVal.uniqueKeysMembers xs
+end
+
+mutual
+  /-- JSON Schema value equality: exact rational equality for numbers, elementwise
+  equality for arrays, and key-order-independent member equality for objects. -/
+  def JVal.jsonEq : JVal → JVal → Prop
+    | .null, .null => True
+    | .bool a, .bool b => a = b
+    | .num a, .num b => a = b
+    | .str a, .str b => a = b
+    | .arr xs, .arr ys => JVal.jsonEqList xs ys
+    | .obj a, .obj b => JVal.jsonEqObjSub a b ∧ JVal.jsonEqObjSub b a
+    | _, _ => False
+  termination_by a b => sizeOf a + sizeOf b
+
+  /-- Elementwise JSON equality on arrays. -/
+  def JVal.jsonEqList : List JVal → List JVal → Prop
+    | [], [] => True
+    | x :: xs, y :: ys => JVal.jsonEq x y ∧ JVal.jsonEqList xs ys
+    | _, _ => False
+  termination_by xs ys => sizeOf xs + sizeOf ys
+
+  /-- Every `(k, x)` in `a` has a matching `(k, y)` in `b` with `jsonEq x y`. -/
+  def JVal.jsonEqObjSub : List (String × JVal) → List (String × JVal) → Prop
+    | [], _ => True
+    | (k, x) :: rest, b => JVal.jsonEqObjHas k x b ∧ JVal.jsonEqObjSub rest b
+  termination_by a b => sizeOf a + sizeOf b
+
+  /-- There exists `(k, y)` in `b` with `jsonEq x y`. -/
+  def JVal.jsonEqObjHas : String → JVal → List (String × JVal) → Prop
+    | _, _, [] => False
+    | k, x, (k', y) :: rest => (k = k' ∧ JVal.jsonEq x y) ∨ JVal.jsonEqObjHas k x rest
+  termination_by _ x b => sizeOf x + sizeOf b
 end
 
 /-- The JSON Schema instance kind of a value. `int` is a number with a zero
@@ -111,8 +144,8 @@ structure Bound where
   excl : Bool
   deriving Repr, DecidableEq
 
-/-- The keywords that constrain a single value without looking inside objects.
-Used for the root schema's own value and for each property schema. -/
+/-- The keywords that constrain a single scalar value without looking inside
+arrays or objects. -/
 structure Scalar where
   types : Kinds := {}
   lower : Option Bound := none
@@ -124,24 +157,69 @@ structure Scalar where
   enum : Option (List Prim) := none
   deriving Repr
 
-/-- The schema `true`. -/
+/-- The scalar schema `true`. -/
 def Scalar.top : Scalar := {}
 
-/-- The schema `false`. -/
+/-- The scalar schema `false`. -/
 def Scalar.bot : Scalar := { types := Kinds.none }
 
-/-- A normalized schema: the root value's constraints plus, for objects, flat
-`properties`, `required` and `additionalProperties`. -/
-structure Schema where
-  base : Scalar := {}
-  props : List (String × Scalar) := []
-  required : List String := []
-  additional : Scalar := {}
+/-- A recursive JSON Schema 2020-12 model supporting atomic constraints (scalars,
+`multipleOf`, arbitrary `enum`/`const`, arrays with `prefixItems`/`items`/
+`uniqueItems`/`contains`, and objects with `properties`/`required`/
+`additionalProperties`/`minProperties`/`maxProperties`/`propertyNames`/
+`dependentRequired`/`dependentSchemas`), boolean combinators (`allOf`, `anyOf`,
+`oneOf`, `not`), and conditionals (`if`/`then`/`else`). -/
+inductive Schema where
+  | atom
+      (base : Scalar)
+      (multipleOf : Option Rat)
+      (enumAny : Option (List JVal))
+      (prefixItems : List Schema)
+      (items : Option Schema)
+      (uniqueItems : Bool)
+      (contains : Option (Schema × Nat × Option Nat))
+      (props : List (String × Schema))
+      (required : List String)
+      (additional : Option Schema)
+      (minProps : Option Nat)
+      (maxProps : Option Nat)
+      (propNames : Option Schema)
+      (depRequired : List (String × List String))
+      (depSchemas : List (String × Schema))
+  | allOf (xs : List Schema)
+  | anyOf (xs : List Schema)
+  | oneOf (xs : List Schema)
+  | not (s : Schema)
+  | cond (ifS : Schema) (thenS : Option Schema) (elseS : Option Schema)
   deriving Repr
 
-/-- The schema that applies to the member named `k` of an object. -/
-def Schema.propSchema (s : Schema) (k : String) : Scalar :=
-  (s.props.lookup k).getD s.additional
+/-- Convenience constructor for an atomic schema with default empty constraints. -/
+def Schema.mkAtom
+    (base : Scalar := {})
+    (multipleOf : Option Rat := none)
+    (enumAny : Option (List JVal) := none)
+    (prefixItems : List Schema := [])
+    (items : Option Schema := none)
+    (uniqueItems : Bool := false)
+    (contains : Option (Schema × Nat × Option Nat) := none)
+    (props : List (String × Schema) := [])
+    (required : List String := [])
+    (additional : Option Schema := none)
+    (minProps : Option Nat := none)
+    (maxProps : Option Nat := none)
+    (propNames : Option Schema := none)
+    (depRequired : List (String × List String) := [])
+    (depSchemas : List (String × Schema) := []) : Schema :=
+  .atom base multipleOf enumAny prefixItems items uniqueItems contains
+    props required additional minProps maxProps propNames depRequired depSchemas
+
+/-- The schema `true` (accepts every JSON value). -/
+def Schema.top : Schema := Schema.mkAtom {}
+
+/-- The schema `false` (accepts no JSON value). -/
+def Schema.bot : Schema := Schema.mkAtom Scalar.bot
+
+instance : Inhabited Schema := ⟨Schema.top⟩
 
 /-! ## The acceptance predicate (specification) -/
 
@@ -159,7 +237,12 @@ def UpperOk : Option Bound → Rat → Prop
 def LenOk (lo hi : Option Nat) (n : Nat) : Prop :=
   (∀ m, lo = some m → m ≤ n) ∧ (∀ m, hi = some m → n ≤ m)
 
-/-- A value satisfies the value-level keywords. String length is counted in
+/-- Exact rational divisibility for `multipleOf` (requires `m > 0` in valid schemas). -/
+def MultipleOfOk : Option Rat → Rat → Prop
+  | none, _ => True
+  | some m, q => 0 < m ∧ ∃ k : Int, q = (k : Rat) * m
+
+/-- A value satisfies the value-level scalar keywords. String length is counted in
 Unicode scalar values, as JSON Schema requires. -/
 def ScalarAccepts (s : Scalar) (v : JVal) : Prop :=
   s.types.allows v.kind = true ∧
@@ -168,12 +251,88 @@ def ScalarAccepts (s : Scalar) (v : JVal) : Prop :=
   (∀ xs, v = .arr xs → LenOk s.minItems s.maxItems xs.length) ∧
   (∀ es, s.enum = some es → ∃ p ∈ es, p.toJVal = v)
 
-/-- A schema accepts a value. -/
-def Accepts (s : Schema) (v : JVal) : Prop :=
-  ScalarAccepts s.base v ∧
-  ∀ kvs, v = .obj kvs →
-    (∀ k ∈ s.required, ∃ x, (k, x) ∈ kvs) ∧
-    (∀ k x, (k, x) ∈ kvs → ScalarAccepts (s.propSchema k) x)
+/-- `CountSat P xs n` holds when exactly `n` elements of `xs` satisfy `P`. -/
+inductive CountSat {α : Type} (P : α → Prop) : List α → Nat → Prop where
+  | nil : CountSat P [] 0
+  | cons_yes {x xs n} : P x → CountSat P xs n → CountSat P (x :: xs) (n + 1)
+  | cons_no {x xs n} : ¬ P x → CountSat P xs n → CountSat P (x :: xs) n
+
+/-- Whether all pairs of elements in `xs` are pairwise distinct under `JVal.jsonEq`. -/
+def AllUniqueJson : List JVal → Prop
+  | [] => True
+  | x :: xs => (∀ y ∈ xs, ¬ JVal.jsonEq x y) ∧ AllUniqueJson xs
+
+/-- Helper: a value returned by `List.lookup` appears in the list. -/
+theorem mem_of_lookup_eq_some {α : Type} {l : List (String × α)} {k : String} {v : α}
+    (h : l.lookup k = some v) : (k, v) ∈ l := by
+  induction l with
+  | nil => simp at h
+  | cons p t ih =>
+    simp only [List.lookup] at h
+    split at h
+    · rename_i heq
+      cases h
+      have : k = p.1 := beq_iff_eq.1 heq
+      cases p; simp_all
+    · exact List.mem_cons_of_mem _ (ih h)
+
+/-- Helper: `sizeOf` of a member of a list is strictly smaller than `sizeOf` of the list. -/
+theorem sizeOf_lt_of_mem {α : Type} [SizeOf α] {x : α} {xs : List α} (h : x ∈ xs) :
+    sizeOf x < sizeOf xs := by
+  induction xs with
+  | nil => cases h
+  | cons y ys ih =>
+    rcases List.mem_cons.mp h with rfl | ht
+    · simp; omega
+    · have := ih ht; simp; omega
+
+/-- Helper: `sizeOf` of the second component of a pair in a list is strictly smaller than `sizeOf` of the list. -/
+theorem sizeOf_snd_lt_of_mem {α β : Type} [SizeOf α] [SizeOf β] {a : α} {b : β}
+    {xs : List (α × β)} (h : (a, b) ∈ xs) : sizeOf b < sizeOf xs := by
+  have h1 := sizeOf_lt_of_mem h
+  have h2 : sizeOf b < sizeOf (a, b) := by simp; omega
+  omega
+
+/-- A schema accepts a JSON value. Defined purely logically by structural
+recursion on `Schema`, independently of `validate` and `check`. -/
+def Accepts : Schema → JVal → Prop
+  | .atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch, v =>
+    ScalarAccepts base v ∧
+    (∀ q, v = .num q → MultipleOfOk mult q) ∧
+    (∀ es, enumAny = some es → ∃ e ∈ es, JVal.jsonEq v e) ∧
+    (∀ xs, v = .arr xs →
+      (∀ (i : Nat) s, (h : pref[i]? = some s) → ∀ x, xs[i]? = some x → Accepts s x) ∧
+      (∀ s, (h : items = some s) → ∀ (i : Nat) x, pref.length ≤ i → xs[i]? = some x → Accepts s x) ∧
+      (uniq = true → AllUniqueJson xs) ∧
+      (∀ cs lo hi, (h : cont = some (cs, lo, hi)) →
+        ∃ n, CountSat (Accepts cs) xs n ∧ LenOk (some lo) hi n)) ∧
+    (∀ kvs, v = .obj kvs →
+      (∀ k ∈ req, ∃ x, (k, x) ∈ kvs) ∧
+      (∀ k x, (k, x) ∈ kvs → ∀ s, (h : props.lookup k = some s) → Accepts s x) ∧
+      (∀ k x, (k, x) ∈ kvs → props.lookup k = none → ∀ s, (h : add = some s) → Accepts s x) ∧
+      LenOk minP maxP (kvs.map Prod.fst).eraseDups.length ∧
+      (∀ ps, (h : pnames = some ps) → ∀ k x, (k, x) ∈ kvs → Accepts ps (.str k)) ∧
+      (∀ k rs, (k, rs) ∈ depReq → (∃ x, (k, x) ∈ kvs) → ∀ r ∈ rs, ∃ y, (r, y) ∈ kvs) ∧
+      (∀ k ds, (h : (k, ds) ∈ depSch) → (∃ x, (k, x) ∈ kvs) → Accepts ds (.obj kvs)))
+  | .allOf xs, v => ∀ s, (h : s ∈ xs) → Accepts s v
+  | .anyOf xs, v => ∃ s : { x // x ∈ xs }, Accepts s.1 v
+  | .oneOf xs, v => CountSat (fun s : { x // x ∈ xs } => Accepts s.1 v) xs.attach 1
+  | .not s, v => ¬ Accepts s v
+  | .cond ifS thenS elseS, v =>
+    (Accepts ifS v → ∀ t, (h : thenS = some t) → Accepts t v) ∧
+    (¬ Accepts ifS v → ∀ e, (h : elseS = some e) → Accepts e v)
+termination_by s _ => sizeOf s
+decreasing_by
+  all_goals
+    first
+    | (have := sizeOf_lt_of_mem (List.mem_of_getElem? h); simp; omega)
+    | (have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some h); simp; omega)
+    | (have := sizeOf_snd_lt_of_mem h; simp; omega)
+    | (have := sizeOf_lt_of_mem h; simp; omega)
+    | (have := sizeOf_lt_of_mem ‹_›; simp; omega)
+    | (have := sizeOf_lt_of_mem s.2; simp; omega)
+    | (subst h; simp; try omega)
+    | (simp; try omega)
 
 /-- Every value the old schema accepts is accepted by the new schema. -/
 def Compatible (old new : Schema) : Prop :=

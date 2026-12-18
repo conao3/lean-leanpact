@@ -3,40 +3,47 @@ import SchemaFits.Basic
 /-!
 # Executable validator
 
-`validate` is a Boolean validator for the normalized schema model. The theorem
-`validate_iff` proves it agrees with the specification `Accepts`.
+`validate` decides `Accepts` by structural recursion on `Schema`. Its agreement
+with the specification (`validate_iff`) is proved once and then used by `check`
+to certify counterexamples.
 -/
 
 namespace SchemaFits
 
-/-- Executable `LowerOk`. -/
+/-- Executable check for a lower numeric bound. -/
 def lowerB : Option Bound → Rat → Bool
   | none, _ => true
-  | some b, q => if b.excl = true then decide (b.val < q) else decide (b.val ≤ q)
+  | some b, q => if b.excl then decide (b.val < q) else decide (b.val ≤ q)
 
-/-- Executable `UpperOk`. -/
+/-- Executable check for an upper numeric bound. -/
 def upperB : Option Bound → Rat → Bool
   | none, _ => true
-  | some b, q => if b.excl = true then decide (q < b.val) else decide (q ≤ b.val)
+  | some b, q => if b.excl then decide (q < b.val) else decide (q ≤ b.val)
 
-/-- Executable `LenOk`. -/
+/-- Executable check for optional length bounds. -/
 def lenB (lo hi : Option Nat) (n : Nat) : Bool :=
-  (match lo with
-   | none => true
-   | some m => decide (m ≤ n)) &&
-  (match hi with
-   | none => true
-   | some m => decide (n ≤ m))
+  (match lo with | none => true | some m => decide (m ≤ n)) &&
+  (match hi with | none => true | some m => decide (n ≤ m))
 
-/-- Whether a primitive equals a value. -/
+/-- Executable check for `multipleOf` using exact rational division. -/
+def multipleOfB : Option Rat → Rat → Bool
+  | none, _ => true
+  | some m, q => decide (0 < m) && decide ((q / m).den = 1)
+
+/-- Whether a primitive matches a JSON value. -/
 def Prim.matches : Prim → JVal → Bool
   | .null, .null => true
   | .bool a, .bool b => a == b
-  | .num a, .num b => decide (a = b)
+  | .num a, .num b => a == b
   | .str a, .str b => a == b
   | _, _ => false
 
-/-- Executable `ScalarAccepts`. -/
+/-- Executable check for primitive `enum`. -/
+def enumB : Option (List Prim) → JVal → Bool
+  | none, _ => true
+  | some es, v => es.any (·.matches v)
+
+/-- Executable check for value-level scalar keywords. -/
 def scalarB (s : Scalar) (v : JVal) : Bool :=
   s.types.allows v.kind &&
   (match v with
@@ -44,77 +51,559 @@ def scalarB (s : Scalar) (v : JVal) : Bool :=
    | .str t => lenB s.minLength s.maxLength t.length
    | .arr xs => lenB s.minItems s.maxItems xs.length
    | _ => true) &&
-  (match s.enum with
-   | none => true
-   | some es => es.any (fun p => p.matches v))
+  enumB s.enum v
 
-/-- Executable `Accepts`. -/
-def validate (s : Schema) (v : JVal) : Bool :=
-  scalarB s.base v &&
-  (match v with
-   | .obj kvs =>
-     s.required.all (fun k => kvs.any (fun p => p.1 == k)) &&
-     kvs.all (fun p => scalarB (s.propSchema p.1) p.2)
-   | _ => true)
+mutual
+  /-- Executable JSON Schema value equality. -/
+  def JVal.jsonEqB : JVal → JVal → Bool
+    | .null, .null => true
+    | .bool a, .bool b => a == b
+    | .num a, .num b => a == b
+    | .str a, .str b => a == b
+    | .arr xs, .arr ys => JVal.jsonEqListB xs ys
+    | .obj a, .obj b => JVal.jsonEqObjSubB a b && JVal.jsonEqObjSubB b a
+    | _, _ => false
+  termination_by a b => sizeOf a + sizeOf b
+
+  /-- Executable elementwise JSON equality on arrays. -/
+  def JVal.jsonEqListB : List JVal → List JVal → Bool
+    | [], [] => true
+    | x :: xs, y :: ys => JVal.jsonEqB x y && JVal.jsonEqListB xs ys
+    | _, _ => false
+  termination_by xs ys => sizeOf xs + sizeOf ys
+
+  /-- Executable subset check for object members under JSON equality. -/
+  def JVal.jsonEqObjSubB : List (String × JVal) → List (String × JVal) → Bool
+    | [], _ => true
+    | (k, x) :: rest, b => JVal.jsonEqObjHasB k x b && JVal.jsonEqObjSubB rest b
+  termination_by a b => sizeOf a + sizeOf b
+
+  /-- Executable lookup for a key-value pair under JSON equality. -/
+  def JVal.jsonEqObjHasB : String → JVal → List (String × JVal) → Bool
+    | _, _, [] => false
+    | k, x, (k', y) :: rest => (k == k' && JVal.jsonEqB x y) || JVal.jsonEqObjHasB k x rest
+  termination_by _ x b => sizeOf x + sizeOf b
+end
+
+/-- Executable check for `uniqueItems`. -/
+def allUniqueJsonB : List JVal → Bool
+  | [] => true
+  | x :: xs => xs.all (fun y => !x.jsonEqB y) && allUniqueJsonB xs
+
+/-- Executable check for `prefixItems` against an array starting at index `idx`. -/
+def checkPrefixB (f : Schema → JVal → Bool) : List Schema → List JVal → Bool
+  | [], _ => true
+  | _, [] => true
+  | s :: ss, x :: xs => f s x && checkPrefixB f ss xs
+
+/-- Executable validator for a schema. -/
+def validate : Schema → JVal → Bool
+  | .atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch, v =>
+    scalarB base v &&
+    (match v with | .num q => multipleOfB mult q | _ => true) &&
+    (match enumAny with | none => true | some es => es.any (JVal.jsonEqB v)) &&
+    (match v with
+     | .arr xs =>
+       (pref.attach.zipIdx.all fun (⟨s, _h⟩, i) =>
+         match xs[i]? with | none => true | some x => validate s x) &&
+       (match items with
+        | none => true
+        | some s => (xs.drop pref.length).all (validate s)) &&
+       (if uniq then allUniqueJsonB xs else true) &&
+       (match cont with
+        | none => true
+        | some (cs, lo, hi) => lenB (some lo) hi (xs.countP (validate cs)))
+     | _ => true) &&
+    (match v with
+     | .obj kvs =>
+       req.all (fun k => kvs.any (fun p => p.1 == k)) &&
+       kvs.all (fun (k, x) =>
+         match _h : props.lookup k with
+         | some s => validate s x
+         | none =>
+           match add with
+           | some s => validate s x
+           | none => true) &&
+       lenB minP maxP (kvs.map Prod.fst).eraseDups.length &&
+       (match pnames with
+        | none => true
+        | some ps => kvs.all (fun (k, _) => validate ps (.str k))) &&
+       depReq.all (fun (k, rs) =>
+         if kvs.any (fun p => p.1 == k) then
+           rs.all (fun r => kvs.any (fun p => p.1 == r))
+         else true) &&
+       depSch.attach.all (fun ⟨(k, ds), _h⟩ =>
+         if kvs.any (fun p => p.1 == k) then validate ds (.obj kvs) else true)
+     | _ => true)
+  | .allOf xs, v => xs.attach.all (fun ⟨s, _h⟩ => validate s v)
+  | .anyOf xs, v => xs.attach.any (fun ⟨s, _h⟩ => validate s v)
+  | .oneOf xs, v => xs.attach.countP (fun ⟨s, _h⟩ => validate s v) == 1
+  | .not s, v => !validate s v
+  | .cond ifS thenS elseS, v =>
+    if validate ifS v then
+      match thenS with | none => true | some t => validate t v
+    else
+      match elseS with | none => true | some e => validate e v
+termination_by s _ => sizeOf s
+decreasing_by
+  all_goals
+    first
+    | (have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some _h); simp; omega)
+    | (have := sizeOf_snd_lt_of_mem _h; simp; omega)
+    | (have := sizeOf_lt_of_mem _h; simp; omega)
+    | (simp; try omega)
+
+/-! ## Agreement proofs -/
 
 theorem lowerB_iff (b : Option Bound) (q : Rat) : lowerB b q = true ↔ LowerOk b q := by
   cases b with
   | none => simp [lowerB, LowerOk]
-  | some b => cases h : b.excl <;> simp [lowerB, LowerOk, h]
+  | some b => cases b.excl <;> simp [lowerB, LowerOk]
 
 theorem upperB_iff (b : Option Bound) (q : Rat) : upperB b q = true ↔ UpperOk b q := by
   cases b with
   | none => simp [upperB, UpperOk]
-  | some b => cases h : b.excl <;> simp [upperB, UpperOk, h]
+  | some b => cases b.excl <;> simp [upperB, UpperOk]
 
 theorem lenB_iff (lo hi : Option Nat) (n : Nat) : lenB lo hi n = true ↔ LenOk lo hi n := by
   cases lo <;> cases hi <;> simp [lenB, LenOk]
+
+theorem multipleOfB_iff (mo : Option Rat) (q : Rat) :
+    multipleOfB mo q = true ↔ MultipleOfOk mo q := by
+  cases mo with
+  | none => simp [multipleOfB, MultipleOfOk]
+  | some m =>
+    simp only [multipleOfB, MultipleOfOk, Bool.and_eq_true, decide_eq_true_eq]
+    constructor
+    · rintro ⟨hm, hden⟩
+      refine ⟨hm, (q / m).num, ?_⟩
+      have hqm : q / m = ((q / m).num : Rat) := by
+        cases h : q / m with
+        | mk' num den hden0 hred =>
+          simp only [h] at hden ⊢
+          subst hden
+          rfl
+      have hm0 : m ≠ 0 := by grind
+      have hmul : (q / m) * m = q := Rat.div_mul_cancel hm0
+      rw [← hqm, hmul]
+    · rintro ⟨hm, k, hq⟩
+      refine ⟨hm, ?_⟩
+      have hm0 : m ≠ 0 := by grind
+      have hdiv : q / m = (k : Rat) := by
+        rw [hq, Rat.div_def, Rat.mul_assoc, Rat.mul_inv_cancel m hm0, Rat.mul_one]
+      rw [hdiv]
+      rfl
 
 theorem Prim.matches_iff (p : Prim) (v : JVal) : p.matches v = true ↔ p.toJVal = v := by
   cases p <;> cases v <;> simp [Prim.matches, Prim.toJVal]
 
 theorem enumB_iff (e : Option (List Prim)) (v : JVal) :
-    (match e with
-     | none => true
-     | some es => es.any (fun p => p.matches v)) = true ↔
-    (∀ es, e = some es → ∃ p ∈ es, p.toJVal = v) := by
+    enumB e v = true ↔ ∀ es, e = some es → ∃ p ∈ es, p.toJVal = v := by
   cases e with
-  | none => simp
-  | some es => simp [Prim.matches_iff]
+  | none => simp [enumB]
+  | some es =>
+    simp only [enumB, List.any_eq_true, Option.some.injEq, forall_eq']
+    constructor
+    · rintro ⟨p, hp, hm⟩; exact ⟨p, hp, (Prim.matches_iff p v).1 hm⟩
+    · rintro ⟨p, hp, hm⟩; exact ⟨p, hp, (Prim.matches_iff p v).2 hm⟩
 
 theorem scalarB_iff (s : Scalar) (v : JVal) : scalarB s v = true ↔ ScalarAccepts s v := by
-  unfold scalarB ScalarAccepts
-  rw [Bool.and_eq_true, Bool.and_eq_true, enumB_iff]
   cases v with
-  | num q => simp [lowerB_iff, upperB_iff, and_assoc]
-  | str t => simp [lenB_iff, and_assoc]
-  | arr xs => simp [lenB_iff, and_assoc]
-  | null => simp
-  | bool b => simp
-  | obj kvs => simp
+  | null => simp [scalarB, ScalarAccepts, enumB_iff]
+  | bool b => simp [scalarB, ScalarAccepts, enumB_iff]
+  | num q => simp [scalarB, ScalarAccepts, lowerB_iff, upperB_iff, enumB_iff, and_assoc]
+  | str t => simp [scalarB, ScalarAccepts, lenB_iff, enumB_iff, and_assoc]
+  | arr xs => simp [scalarB, ScalarAccepts, lenB_iff, enumB_iff, and_assoc]
+  | obj kvs => simp [scalarB, ScalarAccepts, enumB_iff]
+
+mutual
+  theorem jsonEqB_iff (a b : JVal) : a.jsonEqB b = true ↔ a.jsonEq b := by
+    cases a <;> cases b <;>
+      simp [JVal.jsonEqB, JVal.jsonEq]
+    · exact jsonEqListB_iff _ _
+    · exact ⟨fun ⟨h1, h2⟩ => ⟨(jsonEqObjSubB_iff _ _).1 h1, (jsonEqObjSubB_iff _ _).1 h2⟩,
+             fun ⟨h1, h2⟩ => ⟨(jsonEqObjSubB_iff _ _).2 h1, (jsonEqObjSubB_iff _ _).2 h2⟩⟩
+  termination_by sizeOf a + sizeOf b
+
+  theorem jsonEqListB_iff (xs ys : List JVal) :
+      JVal.jsonEqListB xs ys = true ↔ JVal.jsonEqList xs ys := by
+    cases xs <;> cases ys <;> simp [JVal.jsonEqListB, JVal.jsonEqList]
+    exact ⟨fun ⟨h1, h2⟩ => ⟨(jsonEqB_iff _ _).1 h1, (jsonEqListB_iff _ _).1 h2⟩,
+           fun ⟨h1, h2⟩ => ⟨(jsonEqB_iff _ _).2 h1, (jsonEqListB_iff _ _).2 h2⟩⟩
+  termination_by sizeOf xs + sizeOf ys
+
+  theorem jsonEqObjSubB_iff (a b : List (String × JVal)) :
+      JVal.jsonEqObjSubB a b = true ↔ JVal.jsonEqObjSub a b := by
+    cases a with
+    | nil => simp [JVal.jsonEqObjSubB, JVal.jsonEqObjSub]
+    | cons p rest =>
+      cases p with
+      | mk k x =>
+        simp only [JVal.jsonEqObjSubB, JVal.jsonEqObjSub, Bool.and_eq_true]
+        exact ⟨fun ⟨h1, h2⟩ => ⟨(jsonEqObjHasB_iff k x b).1 h1, (jsonEqObjSubB_iff rest b).1 h2⟩,
+               fun ⟨h1, h2⟩ => ⟨(jsonEqObjHasB_iff k x b).2 h1, (jsonEqObjSubB_iff rest b).2 h2⟩⟩
+  termination_by sizeOf a + sizeOf b
+
+  theorem jsonEqObjHasB_iff (k : String) (x : JVal) (b : List (String × JVal)) :
+      JVal.jsonEqObjHasB k x b = true ↔ JVal.jsonEqObjHas k x b := by
+    cases b with
+    | nil => simp [JVal.jsonEqObjHasB, JVal.jsonEqObjHas]
+    | cons p rest =>
+      cases p with
+      | mk k' y =>
+        simp only [JVal.jsonEqObjHasB, JVal.jsonEqObjHas, Bool.or_eq_true, Bool.and_eq_true,
+          beq_iff_eq]
+        constructor
+        · rintro (⟨h1, h2⟩ | h3)
+          · exact Or.inl ⟨h1, (jsonEqB_iff x y).1 h2⟩
+          · exact Or.inr ((jsonEqObjHasB_iff k x rest).1 h3)
+        · rintro (⟨h1, h2⟩ | h3)
+          · exact Or.inl ⟨h1, (jsonEqB_iff x y).2 h2⟩
+          · exact Or.inr ((jsonEqObjHasB_iff k x rest).2 h3)
+  termination_by sizeOf x + sizeOf b
+end
+
+theorem allUniqueJsonB_iff (xs : List JVal) :
+    allUniqueJsonB xs = true ↔ AllUniqueJson xs := by
+  induction xs with
+  | nil => simp [allUniqueJsonB, AllUniqueJson]
+  | cons x rest ih =>
+    simp only [allUniqueJsonB, AllUniqueJson, Bool.and_eq_true, List.all_eq_true,
+      Bool.not_eq_true']
+    constructor
+    · rintro ⟨h1, h2⟩
+      refine ⟨fun y hy heq => ?_, ih.1 h2⟩
+      have := (jsonEqB_iff x y).2 heq
+      rw [h1 y hy] at this
+      cases this
+    · rintro ⟨h1, h2⟩
+      refine ⟨fun y hy => ?_, ih.2 h2⟩
+      cases hb : x.jsonEqB y
+      · rfl
+      · exact False.elim (h1 y hy ((jsonEqB_iff x y).1 hb))
+
+theorem countP_eq_iff_countSat {α : Type} (f : α → Bool) (xs : List α) (n : Nat) :
+    xs.countP f = n ↔ CountSat (fun x => f x = true) xs n := by
+  induction xs generalizing n with
+  | nil =>
+    simp only [List.countP_nil]
+    constructor
+    · intro h; subst h; exact CountSat.nil
+    · intro h; cases h; rfl
+  | cons x rest ih =>
+    simp only [List.countP_cons]
+    cases hx : f x with
+    | true =>
+      simp only [ite_true]
+      constructor
+      · intro h
+        cases n with
+        | zero => omega
+        | succ m => exact CountSat.cons_yes hx ((ih m).1 (by omega))
+      · intro h
+        cases h with
+        | cons_yes _ hrest => have := (ih _).2 hrest; omega
+        | cons_no hno _ => exact False.elim (hno hx)
+    | false =>
+      simp only [Bool.false_eq_true, ite_false]
+      constructor
+      · intro h
+        exact CountSat.cons_no (by simp [hx]) ((ih n).1 h)
+      · intro h
+        cases h with
+        | cons_yes hyes _ => simp [hx] at hyes
+        | cons_no _ hrest => exact (ih n).2 hrest
+
+theorem countSat_iff_congr {α : Type} {P Q : α → Prop} {xs : List α} {n : Nat}
+    (h : ∀ x ∈ xs, P x ↔ Q x) : CountSat P xs n ↔ CountSat Q xs n := by
+  induction xs generalizing n with
+  | nil =>
+    constructor <;> intro hc <;> cases hc <;> exact CountSat.nil
+  | cons x rest ih =>
+    have hx := h x (List.mem_cons_self ..)
+    have hrest : ∀ y ∈ rest, P y ↔ Q y := fun y hy => h y (List.mem_cons_of_mem _ hy)
+    constructor
+    · intro hc
+      cases hc with
+      | cons_yes hp hr => exact CountSat.cons_yes (hx.1 hp) ((ih hrest).1 hr)
+      | cons_no hnp hr => exact CountSat.cons_no (fun hq => hnp (hx.2 hq)) ((ih hrest).1 hr)
+    · intro hc
+      cases hc with
+      | cons_yes hq hr => exact CountSat.cons_yes (hx.2 hq) ((ih hrest).2 hr)
+      | cons_no hnq hr => exact CountSat.cons_no (fun hp => hnq (hx.1 hp)) ((ih hrest).2 hr)
 
 theorem validate_iff (s : Schema) (v : JVal) : validate s v = true ↔ Accepts s v := by
-  unfold validate Accepts
-  rw [Bool.and_eq_true, scalarB_iff]
-  cases v with
-  | obj kvs =>
-    simp only [Bool.and_eq_true, List.all_eq_true, List.any_eq_true, beq_iff_eq, scalarB_iff]
-    constructor
-    · rintro ⟨hb, hr, hp⟩
-      refine ⟨hb, fun kvs' h => ?_⟩
-      cases h
-      refine ⟨fun k hk => ?_, fun k x hx => hp (k, x) hx⟩
-      obtain ⟨⟨k', x⟩, hm, rfl⟩ := hr k hk
-      exact ⟨x, hm⟩
-    · rintro ⟨hb, h⟩
-      obtain ⟨hr, hp⟩ := h kvs rfl
-      refine ⟨hb, fun k hk => ?_, fun p hp' => hp p.1 p.2 hp'⟩
-      obtain ⟨x, hx⟩ := hr k hk
-      exact ⟨(k, x), hx, rfl⟩
-  | null => simp
-  | bool b => simp
-  | num q => simp
-  | str t => simp
-  | arr xs => simp
+  suffices ∀ (fuel : Nat) (s : Schema) (v : JVal), sizeOf s ≤ fuel → (validate s v = true ↔ Accepts s v) from
+    this (sizeOf s) s v (Nat.le_refl _)
+  intro fuel
+  induction fuel with
+  | zero =>
+    intro s _ hle
+    cases s <;> simp at hle
+  | succ fuel ih =>
+    intro s v hle
+    cases s with
+    | allOf xs =>
+      simp only [validate, Accepts, List.all_eq_true, List.mem_attach, true_implies, Subtype.forall]
+      constructor
+      · intro h s hs
+        have hsz : sizeOf s ≤ fuel := by have := sizeOf_lt_of_mem hs; simp at hle; omega
+        exact (ih s v hsz).1 (h s hs)
+      · intro h s hs
+        have hsz : sizeOf s ≤ fuel := by have := sizeOf_lt_of_mem hs; simp at hle; omega
+        exact (ih s v hsz).2 (h s hs)
+    | anyOf xs =>
+      simp only [validate, Accepts, List.any_eq_true, List.mem_attach, true_and, Subtype.exists]
+      constructor
+      · rintro ⟨s, hs, hv⟩
+        have hsz : sizeOf s ≤ fuel := by have := sizeOf_lt_of_mem hs; simp at hle; omega
+        exact ⟨s, hs, (ih s v hsz).1 hv⟩
+      · rintro ⟨s, hs, hv⟩
+        have hsz : sizeOf s ≤ fuel := by have := sizeOf_lt_of_mem hs; simp at hle; omega
+        exact ⟨s, hs, (ih s v hsz).2 hv⟩
+    | oneOf xs =>
+      simp only [validate, Accepts, beq_iff_eq]
+      rw [countP_eq_iff_countSat]
+      apply countSat_iff_congr
+      intro ⟨s, hs⟩ _
+      have hsz : sizeOf s ≤ fuel := by have := sizeOf_lt_of_mem hs; simp at hle; omega
+      exact ih s v hsz
+    | not s' =>
+      have hsz : sizeOf s' ≤ fuel := by simp at hle; omega
+      simp only [validate, Accepts, Bool.not_eq_true']
+      rw [← ih s' v hsz]
+      cases validate s' v <;> simp
+    | cond ifS thenS elseS =>
+      have hif : sizeOf ifS ≤ fuel := by simp at hle; omega
+      rw [validate.eq_def, Accepts]
+      cases hv : validate ifS v with
+      | true =>
+        have hifA : Accepts ifS v := (ih ifS v hif).1 hv
+        simp only [hv, ite_true]
+        cases thenS with
+        | none =>
+          exact ⟨fun _ => ⟨fun _ _ h => (by cases h), fun hn => False.elim (hn hifA)⟩, fun _ => rfl⟩
+        | some t =>
+          have ht : sizeOf t ≤ fuel := by simp at hle; omega
+          rw [ih t v ht]
+          exact ⟨fun htv => ⟨fun _ t' heq => by cases heq; exact htv, fun hn => False.elim (hn hifA)⟩,
+                 fun ⟨h1, _⟩ => h1 hifA t rfl⟩
+      | false =>
+        have hifN : ¬ Accepts ifS v := fun h => by rw [(ih ifS v hif).2 h] at hv; cases hv
+        simp only [hv, Bool.false_eq_true, ite_false]
+        cases elseS with
+        | none =>
+          exact ⟨fun _ => ⟨fun h => False.elim (hifN h), fun _ _ h => by cases h⟩, fun _ => rfl⟩
+        | some e =>
+          have he : sizeOf e ≤ fuel := by simp at hle; omega
+          rw [ih e v he]
+          exact ⟨fun hev => ⟨fun h => False.elim (hifN h), fun _ e' heq => by cases heq; exact hev⟩,
+                 fun ⟨_, h2⟩ => h2 hifN e rfl⟩
+    | atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch =>
+      rw [validate.eq_def, Accepts]
+      simp only [Bool.and_eq_true, and_assoc]
+      constructor
+      · rintro ⟨h1, h2, h3, h4, h5⟩
+        refine ⟨(scalarB_iff base v).1 h1, ?_, ?_, ?_, ?_⟩
+        · intro q hq; subst hq; exact (multipleOfB_iff mult q).1 h2
+        · intro es hes; rw [hes] at h3
+          rw [List.any_eq_true] at h3
+          obtain ⟨e, he, heq⟩ := h3
+          exact ⟨e, he, (jsonEqB_iff v e).1 heq⟩
+        · intro xs hxs; subst hxs
+          simp only [Bool.and_eq_true] at h4
+          obtain ⟨⟨⟨h4a, h4b⟩, h4c⟩, h4d⟩ := h4
+          refine ⟨?_, ?_, ?_, ?_⟩
+          · intro i s hs x hx
+            rw [List.all_eq_true] at h4a
+            have hsz : sizeOf s ≤ fuel := by
+              have := sizeOf_lt_of_mem (List.mem_of_getElem? hs); simp at hle; omega
+            have hmem : (⟨s, List.mem_of_getElem? hs⟩, i) ∈ pref.attach.zipIdx := by
+              rw [List.mem_zipIdx_iff_getElem?]
+              simp [List.getElem?_attach, hs]
+            have hv := h4a _ hmem
+            simp [hx] at hv
+            exact (ih s x hsz).1 hv
+          · intro s hs i x hi hx
+            rw [hs] at h4b
+            rw [List.all_eq_true] at h4b
+            have hsz : sizeOf s ≤ fuel := by subst hs; simp at hle; omega
+            have hmem : x ∈ xs.drop pref.length := by
+              rw [List.mem_iff_getElem?]
+              refine ⟨i - pref.length, ?_⟩
+              rw [List.getElem?_drop]
+              have : pref.length + (i - pref.length) = i := by omega
+              rw [this]; exact hx
+            exact (ih s x hsz).1 (h4b x hmem)
+          · intro hu; rw [hu] at h4c; simp at h4c; exact (allUniqueJsonB_iff xs).1 h4c
+          · intro cs lo hi hc; rw [hc] at h4d
+            have hsz : sizeOf cs ≤ fuel := by subst hc; simp at hle; omega
+            refine ⟨xs.countP (validate cs), ?_, (lenB_iff (some lo) hi _).1 h4d⟩
+            have hcnt := (countP_eq_iff_countSat (validate cs) xs (xs.countP (validate cs))).1 rfl
+            exact (countSat_iff_congr fun x _ => ih cs x hsz).1 hcnt
+        · intro kvs hkvs; subst hkvs
+          simp only [Bool.and_eq_true] at h5
+          obtain ⟨⟨⟨⟨⟨h5a, h5b⟩, h5c⟩, h5d⟩, h5e⟩, h5f⟩ := h5
+          refine ⟨?_, ?_, ?_, (lenB_iff minP maxP _).1 h5c, ?_, ?_, ?_⟩
+          · intro k hk
+            rw [List.all_eq_true] at h5a
+            have := h5a k hk
+            rw [List.any_eq_true] at this
+            obtain ⟨⟨k', x⟩, hx, heq⟩ := this
+            have hk' : k' = k := beq_iff_eq.1 heq
+            subst hk'; exact ⟨x, hx⟩
+          · intro k x hkx s hs
+            rw [List.all_eq_true] at h5b
+            have hv := h5b (k, x) hkx
+            dsimp only at hv
+            split at hv
+            · rename_i s' hs'
+              rw [hs] at hs'; cases hs'
+              have hsz : sizeOf s ≤ fuel := by
+                have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some hs); simp at hle; omega
+              exact (ih s x hsz).1 hv
+            · rename_i hnone; rw [hs] at hnone; cases hnone
+          · intro k x hkx hnone s hs
+            rw [List.all_eq_true] at h5b
+            have hv := h5b (k, x) hkx
+            dsimp only at hv
+            split at hv
+            · rename_i _ hs'; rw [hnone] at hs'; cases hs'
+            · rw [hs] at hv
+              have hsz : sizeOf s ≤ fuel := by subst hs; simp at hle; omega
+              exact (ih s x hsz).1 hv
+          · intro ps hps k x hkx
+            rw [hps] at h5d
+            rw [List.all_eq_true] at h5d
+            have hsz : sizeOf ps ≤ fuel := by subst hps; simp at hle; omega
+            exact (ih ps (.str k) hsz).1 (h5d (k, x) hkx)
+          · intro k rs hmem ⟨x, hx⟩ r hr
+            rw [List.all_eq_true] at h5e
+            have hv := h5e (k, rs) hmem
+            have hany : kvs.any (fun p => p.1 == k) = true := by
+              rw [List.any_eq_true]; exact ⟨(k, x), hx, beq_self_eq_true k⟩
+            simp [hany, List.all_eq_true, List.any_eq_true] at hv
+            exact hv r hr
+          · intro k ds hmem ⟨x, hx⟩
+            rw [List.all_eq_true] at h5f
+            have hv := h5f ⟨(k, ds), hmem⟩ (List.mem_attach _ _)
+            have hany : kvs.any (fun p => p.1 == k) = true := by
+              rw [List.any_eq_true]; exact ⟨(k, x), hx, beq_self_eq_true k⟩
+            simp [hany] at hv
+            have hsz : sizeOf ds ≤ fuel := by have := sizeOf_snd_lt_of_mem hmem; simp at hle; omega
+            exact (ih ds (.obj kvs) hsz).1 hv
+      · rintro ⟨h1, h2, h3, h4, h5⟩
+        refine ⟨(scalarB_iff base v).2 h1, ?_, ?_, ?_, ?_⟩
+        · cases v with
+          | num q => exact (multipleOfB_iff mult q).2 (h2 q rfl)
+          | _ => rfl
+        · cases he : enumAny with
+          | none => rfl
+          | some es =>
+            rw [List.any_eq_true]
+            obtain ⟨e, he', hq⟩ := h3 es he
+            exact ⟨e, he', (jsonEqB_iff v e).2 hq⟩
+        · cases v with
+          | arr xs =>
+            obtain ⟨h4a, h4b, h4c, h4d⟩ := h4 xs rfl
+            simp only [Bool.and_eq_true]
+            refine ⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩
+            · rw [List.all_eq_true]
+              intro ⟨⟨s, hs⟩, i⟩ hmem
+              rw [List.mem_zipIdx_iff_getElem?] at hmem
+              have hpi : pref[i]? = some s := by
+                simp only [List.getElem?_attach, Option.pmap_eq_some_iff] at hmem
+                obtain ⟨s', _, hpi, heq⟩ := hmem
+                cases heq; exact hpi
+              dsimp only
+              cases hx : xs[i]? with
+              | none => rfl
+              | some x =>
+                have hsz : sizeOf s ≤ fuel := by have := sizeOf_lt_of_mem hs; simp at hle; omega
+                exact (ih s x hsz).2 (h4a i s hpi x hx)
+            · cases hit : items with
+              | none => rfl
+              | some s =>
+                rw [List.all_eq_true]
+                intro x hx
+                rw [List.mem_iff_getElem?] at hx
+                obtain ⟨j, hj⟩ := hx
+                rw [List.getElem?_drop] at hj
+                have hsz : sizeOf s ≤ fuel := by subst hit; simp at hle; omega
+                exact (ih s x hsz).2 (h4b s hit (pref.length + j) x (by omega) hj)
+            · cases hu : uniq with
+              | false => rfl
+              | true => exact (allUniqueJsonB_iff xs).2 (h4c hu)
+            · cases hc : cont with
+              | none => rfl
+              | some p =>
+                obtain ⟨cs, lo, hi⟩ := p
+                obtain ⟨n, hcs, hlen⟩ := h4d cs lo hi hc
+                have hsz : sizeOf cs ≤ fuel := by subst hc; simp at hle; omega
+                have hcnt : CountSat (fun x => validate cs x = true) xs n :=
+                  (countSat_iff_congr fun x _ => ih cs x hsz).2 hcs
+                have heq := (countP_eq_iff_countSat (validate cs) xs n).2 hcnt
+                dsimp only
+                rw [heq]; exact (lenB_iff (some lo) hi n).2 hlen
+          | _ => rfl
+        · cases v with
+          | obj kvs =>
+            obtain ⟨h5a, h5b, h5c, h5d, h5e, h5f, h5g⟩ := h5 kvs rfl
+            simp only [Bool.and_eq_true]
+            refine ⟨⟨⟨⟨⟨?_, ?_⟩, (lenB_iff minP maxP _).2 h5d⟩, ?_⟩, ?_⟩, ?_⟩
+            · rw [List.all_eq_true]
+              intro k hk
+              rw [List.any_eq_true]
+              obtain ⟨x, hx⟩ := h5a k hk
+              exact ⟨(k, x), hx, beq_self_eq_true k⟩
+            · rw [List.all_eq_true]
+              intro ⟨k, x⟩ hkx
+              dsimp only
+              cases hs : props.lookup k with
+              | some s =>
+                have hsz : sizeOf s ≤ fuel := by
+                  have := sizeOf_snd_lt_of_mem (mem_of_lookup_eq_some hs); simp at hle; omega
+                exact (ih s x hsz).2 (h5b k x hkx s hs)
+              | none =>
+                cases hadd : add with
+                | none => rfl
+                | some s =>
+                  have hsz : sizeOf s ≤ fuel := by subst hadd; simp at hle; omega
+                  exact (ih s x hsz).2 (h5c k x hkx hs s hadd)
+            · cases hp : pnames with
+              | none => rfl
+              | some ps =>
+                rw [List.all_eq_true]
+                intro ⟨k, x⟩ hkx
+                have hsz : sizeOf ps ≤ fuel := by subst hp; simp at hle; omega
+                exact (ih ps (.str k) hsz).2 (h5e ps hp k x hkx)
+            · rw [List.all_eq_true]
+              intro ⟨k, rs⟩ hmem
+              dsimp only
+              cases hany : kvs.any (fun p => p.1 == k) with
+              | false => rfl
+              | true =>
+                simp only [ite_true, List.all_eq_true, List.any_eq_true, beq_iff_eq]
+                rw [List.any_eq_true] at hany
+                obtain ⟨⟨k', x⟩, hx, heq⟩ := hany
+                have hk' : k' = k := beq_iff_eq.1 heq
+                cases hk'
+                intro r hr
+                obtain ⟨y, hy⟩ := h5f k rs hmem ⟨x, hx⟩ r hr
+                exact ⟨(r, y), hy, rfl⟩
+            · rw [List.all_eq_true]
+              intro ⟨⟨k, ds⟩, hmem⟩ _
+              dsimp only
+              cases hany : kvs.any (fun p => p.1 == k) with
+              | false => rfl
+              | true =>
+                simp only [ite_true]
+                rw [List.any_eq_true] at hany
+                obtain ⟨⟨k', x⟩, hx, heq⟩ := hany
+                have hk' : k' = k := beq_iff_eq.1 heq
+                cases hk'
+                have hsz : sizeOf ds ≤ fuel := by have := sizeOf_snd_lt_of_mem hmem; simp at hle; omega
+                exact (ih ds (.obj kvs) hsz).2 (h5g k ds hmem ⟨x, hx⟩)
+          | _ => rfl
 
 end SchemaFits

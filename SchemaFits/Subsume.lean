@@ -1,1611 +1,1661 @@
-import SchemaFits.Validate
+import SchemaFits.ScalarSubsume
 
 /-!
-# Subsumption and completeness for the flat core
+# Recursive schema subsumption
 
-`subsumes old new` decides `Compatible old new` for the flat schema model:
-
-* `subsumes_sound` proves that `subsumes a b = true` implies `Compatible a b`.
-* `scalarSub_complete` and `subsumes_complete` prove completeness for the
-  decidable fragment (all schemas where `new`'s `enum` does not attempt to
-  enumerate all non-empty Unicode strings of a fixed length).
+`subsumes a b` is a sound decision procedure for `Compatible a b` over the full
+recursive `Schema` AST: atomic schemas (scalars, `multipleOf`, arbitrary
+`enum`/`const`, arrays with `prefixItems`/`items`/`uniqueItems`/`contains`,
+objects with recursive `properties`/`required`/`additionalProperties`/
+`minProperties`/`maxProperties`/`propertyNames`/`dependentRequired`/
+`dependentSchemas`), boolean combinators (`allOf`, `anyOf`, `oneOf`, `not`),
+and conditionals (`if`/`then`/`else`).
 -/
 
 namespace SchemaFits
 
-/-! ## Integer bound tightening -/
+/-! ## Scalar and atomic intersection (for `allOf` and `$ref` + siblings) -/
 
-/-- The tightest inclusive integer lower bound equivalent to `b`. -/
-def intLo : Option Bound → Option Int
-  | none => none
-  | some b => some (if b.excl then b.val.floor + 1 else b.val.ceil)
+/-- Intersect two kind sets. -/
+def Kinds.inter (a b : Kinds) : Kinds :=
+  ⟨a.null && b.null, a.bool && b.bool, a.int && b.int, a.frac && b.frac,
+   a.str && b.str, a.arr && b.arr, a.obj && b.obj⟩
 
-/-- The tightest inclusive integer upper bound equivalent to `b`. -/
-def intHi : Option Bound → Option Int
-  | none => none
-  | some b => some (if b.excl then b.val.ceil - 1 else b.val.floor)
+theorem Kinds.inter_allows (a b : Kinds) (k : Kind) :
+    (a.inter b).allows k = (a.allows k && b.allows k) := by
+  cases k <;> rfl
 
-/-- Whether no integer satisfies both `lo` and `hi`. -/
-def intEmpty (lo hi : Option Bound) : Bool :=
-  match intLo lo, intHi hi with
-  | some l, some h => decide (h < l)
-  | _, _ => false
+/-- Stronger of two optional lower bounds. -/
+def meetLowerOpt : Option Bound → Option Bound → Option Bound
+  | none, y => y
+  | x, none => x
+  | some x, some y =>
+    some (if x.val < y.val then y else if y.val < x.val then x else ⟨x.val, x.excl || y.excl⟩)
 
-/-- `old`'s integer lower bound implies `new`'s integer lower bound. -/
-def intLoSub : Option Int → Option Int → Bool
-  | _, none => true
-  | none, some _ => false
-  | some a, some b => decide (b ≤ a)
+/-- Stronger of two optional upper bounds. -/
+def meetUpperOpt : Option Bound → Option Bound → Option Bound
+  | none, y => y
+  | x, none => x
+  | some x, some y =>
+    some (if y.val < x.val then y else if x.val < y.val then x else ⟨x.val, x.excl || y.excl⟩)
 
-/-- `old`'s integer upper bound implies `new`'s integer upper bound. -/
-def intHiSub : Option Int → Option Int → Bool
-  | _, none => true
-  | none, some _ => false
-  | some a, some b => decide (a ≤ b)
+/-- Stronger of two optional lower length bounds. -/
+def meetMinOpt : Option Nat → Option Nat → Option Nat
+  | none, y => y
+  | x, none => x
+  | some x, some y => some (max x y)
 
-/-- Helper: integer rational equality `q = (q.num : Rat)` when `q.den = 1`. -/
-theorem rat_eq_intCast_of_den_eq_one {q : Rat} (h : q.den = 1) : q = (q.num : Rat) := by
-  cases q with
-  | mk' num den den_nz reduced =>
-    simp only at h
-    subst h
-    rfl
+/-- Stronger of two optional upper length bounds. -/
+def meetMaxOpt : Option Nat → Option Nat → Option Nat
+  | none, y => y
+  | x, none => x
+  | some x, some y => some (min x y)
 
-theorem rat_ceil_sub_one_lt (q : Rat) : ((q.ceil - 1 : Int) : Rat) < q := by
-  unfold Rat.ceil
-  split
-  · rename_i h1
-    have hq := rat_eq_intCast_of_den_eq_one h1
-    have h2 : ((q.num - 1 : Int) : Rat) < (q.num : Rat) := Rat.intCast_lt_intCast.mpr (by omega)
-    rwa [← hq] at h2
-  · rename_i h1
-    have hfl : q.floor = q.num / (q.den : Int) := by simp [Rat.floor, h1]
-    have hle : ((q.num / (q.den : Int) : Int) : Rat) ≤ q := by
-      rw [← hfl]; exact Rat.floor_le q
-    have hne : ((q.num / (q.den : Int) : Int) : Rat) ≠ q := by
-      intro heq
-      have hd : (((q.num / (q.den : Int) : Int) : Rat)).den = q.den := congrArg Rat.den heq
-      simp at hd
-      exact h1 hd.symm
-    have heq1 : q.num / (q.den : Int) + 1 - 1 = q.num / (q.den : Int) := by omega
-    rw [heq1]
-    grind
+/-- Intersect two optional primitive enums. -/
+def meetEnumOpt : Option (List Prim) → Option (List Prim) → Option (List Prim)
+  | none, y => y
+  | x, none => x
+  | some xs, some ys => some (xs.filter (· ∈ ys))
 
-theorem rat_le_intCast_iff_ceil_le (q : Rat) (z : Int) : q ≤ (z : Rat) ↔ q.ceil ≤ z := by
+/-- Sound intersection of two `Scalar` schemas. -/
+def mergeScalar (a b : Scalar) : Scalar :=
+  { types := a.types.inter b.types
+    lower := meetLowerOpt a.lower b.lower
+    upper := meetUpperOpt a.upper b.upper
+    minLength := meetMinOpt a.minLength b.minLength
+    maxLength := meetMaxOpt a.maxLength b.maxLength
+    minItems := meetMinOpt a.minItems b.minItems
+    maxItems := meetMaxOpt a.maxItems b.maxItems
+    enum := meetEnumOpt a.enum b.enum }
+
+theorem meetLowerOpt_sound {x y : Option Bound} {q : Rat}
+    (hx : LowerOk x q) (hy : LowerOk y q) : LowerOk (meetLowerOpt x y) q := by
+  cases x with
+  | none => exact hy
+  | some a =>
+    cases y with
+    | none => exact hx
+    | some b =>
+      simp only [meetLowerOpt, LowerOk] at hx hy ⊢
+      split
+      · exact hy
+      · split
+        · exact hx
+        · cases ha : a.excl <;> cases hb : b.excl <;> simp [ha, hb] at hx hy ⊢ <;> grind
+
+theorem meetUpperOpt_sound {x y : Option Bound} {q : Rat}
+    (hx : UpperOk x q) (hy : UpperOk y q) : UpperOk (meetUpperOpt x y) q := by
+  cases x with
+  | none => exact hy
+  | some a =>
+    cases y with
+    | none => exact hx
+    | some b =>
+      simp only [meetUpperOpt, UpperOk] at hx hy ⊢
+      split
+      · exact hy
+      · split
+        · exact hx
+        · cases ha : a.excl <;> cases hb : b.excl <;> simp [ha, hb] at hx hy ⊢ <;> grind
+
+theorem meetLen_sound {lo1 hi1 lo2 hi2 : Option Nat} {n : Nat}
+    (h1 : LenOk lo1 hi1 n) (h2 : LenOk lo2 hi2 n) :
+    LenOk (meetMinOpt lo1 lo2) (meetMaxOpt hi1 hi2) n := by
   constructor
-  · intro h
-    have h1 : ((q.ceil - 1 : Int) : Rat) < (z : Rat) := by
-      have := rat_ceil_sub_one_lt q; grind
-    have h2 : q.ceil - 1 < z := Rat.intCast_lt_intCast.mp h1
-    omega
-  · intro h
-    have h1 : (q.ceil : Rat) ≤ (z : Rat) := Rat.intCast_le_intCast.mpr h
-    have h2 : q ≤ (q.ceil : Rat) := Rat.le_ceil
-    grind
+  · intro m hm
+    cases lo1 <;> cases lo2 <;> simp [meetMinOpt] at hm
+    · subst hm; exact h2.1 _ rfl
+    · subst hm; exact h1.1 _ rfl
+    · subst hm
+      have := h1.1 _ rfl
+      have := h2.1 _ rfl
+      omega
+  · intro m hm
+    cases hi1 <;> cases hi2 <;> simp [meetMaxOpt] at hm
+    · subst hm; exact h2.2 _ rfl
+    · subst hm; exact h1.2 _ rfl
+    · subst hm
+      have := h1.2 _ rfl
+      have := h2.2 _ rfl
+      omega
 
-theorem rat_lt_intCast_iff_floor_add_one_le (q : Rat) (z : Int) :
-    q < (z : Rat) ↔ q.floor + 1 ≤ z := by
-  constructor
-  · intro h
-    have h1 : (q.floor : Rat) < (z : Rat) := by
-      have := Rat.floor_le q; grind
-    have h2 : q.floor < z := Rat.intCast_lt_intCast.mp h1
-    omega
-  · intro h
-    have h1 : ((q.floor + 1 : Int) : Rat) ≤ (z : Rat) := Rat.intCast_le_intCast.mpr h
-    have h2 : q < ((q.floor + 1 : Int) : Rat) := Rat.lt_floor_add_one q
-    grind
+theorem mergeScalar_sound {a b : Scalar} {v : JVal}
+    (ha : ScalarAccepts a v) (hb : ScalarAccepts b v) : ScalarAccepts (mergeScalar a b) v := by
+  refine ⟨?_, ?_, ?_, ?_, ?_⟩
+  · simp [mergeScalar, Kinds.inter_allows, ha.1, hb.1]
+  · intro q hq
+    exact ⟨meetLowerOpt_sound (ha.2.1 q hq).1 (hb.2.1 q hq).1,
+           meetUpperOpt_sound (ha.2.1 q hq).2 (hb.2.1 q hq).2⟩
+  · intro t ht
+    exact meetLen_sound (ha.2.2.1 t ht) (hb.2.2.1 t ht)
+  · intro xs hxs
+    exact meetLen_sound (ha.2.2.2.1 xs hxs) (hb.2.2.2.1 xs hxs)
+  · intro es hes
+    simp only [mergeScalar, meetEnumOpt] at hes
+    cases hae : a.enum <;> cases hbe : b.enum <;> simp [hae, hbe] at hes
+    · subst hes; exact hb.2.2.2.2 _ hbe
+    · subst hes; exact ha.2.2.2.2 _ hae
+    · rename_i xs ys
+      obtain ⟨p, hp, hpeq⟩ := ha.2.2.2.2 xs hae
+      obtain ⟨q, hq, hqeq⟩ := hb.2.2.2.2 ys hbe
+      have hpq : p = q := by
+        have hv : p.toJVal = q.toJVal := hpeq.trans hqeq.symm
+        cases p <;> cases q <;> simp [Prim.toJVal] at hv ⊢ <;> exact hv
+      subst hpq
+      subst hes
+      exact ⟨p, List.mem_filter.2 ⟨hp, decide_eq_true hq⟩, hpeq⟩
 
-theorem intCast_le_rat_iff_le_floor (z : Int) (q : Rat) : (z : Rat) ≤ q ↔ z ≤ q.floor := by
-  constructor
-  · intro h
-    have h1 : (z : Rat) < ((q.floor + 1 : Int) : Rat) := by
-      have := Rat.lt_floor_add_one q; grind
-    have h2 : z < q.floor + 1 := Rat.intCast_lt_intCast.mp h1
-    omega
-  · intro h
-    have h1 : (z : Rat) ≤ (q.floor : Rat) := Rat.intCast_le_intCast.mpr h
-    have h2 : (q.floor : Rat) ≤ q := Rat.floor_le q
-    grind
+theorem accepts_top (v : JVal) : Accepts Schema.top v := by
+  rw [Schema.top, Schema.mkAtom, Accepts]
+  refine ⟨⟨?_, by intro _ _; exact ⟨trivial, trivial⟩,
+    by intro _ _; exact ⟨by simp, by simp⟩,
+    by intro _ _; exact ⟨by simp, by simp⟩,
+    by simp⟩, by intro _ _; trivial, by simp,
+    by intro _ _; exact ⟨by simp, by simp, by simp, by simp⟩,
+    by intro _ _; exact ⟨by simp, by simp, by simp, ⟨by simp, by simp⟩, by simp, by simp, by simp⟩⟩
+  cases v with
+  | num q => simp only [JVal.kind]; split <;> rfl
+  | _ => rfl
 
-theorem intCast_lt_rat_iff_le_ceil_sub_one (z : Int) (q : Rat) :
-    (z : Rat) < q ↔ z ≤ q.ceil - 1 := by
-  constructor
-  · intro h
-    have h1 : (z : Rat) < (q.ceil : Rat) := by
-      have := @Rat.le_ceil q; grind
-    have h2 : z < q.ceil := Rat.intCast_lt_intCast.mp h1
-    omega
-  · intro h
-    have h1 : (z : Rat) ≤ ((q.ceil - 1 : Int) : Rat) := Rat.intCast_le_intCast.mpr h
-    have h2 : ((q.ceil - 1 : Int) : Rat) < q := rat_ceil_sub_one_lt q
-    grind
+/-- Combine two optional schemas into their conjunction. -/
+def andOptSchema : Option Schema → Option Schema → Option Schema
+  | none, y => y
+  | x, none => x
+  | some x, some y => some (.allOf [x, y])
 
-theorem intLo_iff (b : Option Bound) (z : Int) :
-    LowerOk b (z : Rat) ↔ ∀ l, intLo b = some l → l ≤ z := by
-  cases b with
-  | none => simp [LowerOk, intLo]
-  | some b =>
-    cases h : b.excl
-    · simp [LowerOk, intLo, h, rat_le_intCast_iff_ceil_le]
-    · simp [LowerOk, intLo, h, rat_lt_intCast_iff_floor_add_one_le]
+/-- Combine two prefixItems lists elementwise (accounting for each schema's `items` fallback). -/
+def mergePrefix (p1 : List Schema) (i1 : Option Schema) (p2 : List Schema) (i2 : Option Schema) :
+    List Schema :=
+  let n := max p1.length p2.length
+  (List.range n).map fun idx =>
+    let s1 := p1[idx]?.orElse fun () => i1
+    let s2 := p2[idx]?.orElse fun () => i2
+    (andOptSchema s1 s2).getD Schema.top
 
-theorem intHi_iff (b : Option Bound) (z : Int) :
-    UpperOk b (z : Rat) ↔ ∀ h, intHi b = some h → z ≤ h := by
-  cases b with
-  | none => simp [UpperOk, intHi]
-  | some b =>
-    cases h : b.excl
-    · simp [UpperOk, intHi, h, intCast_le_rat_iff_le_floor]
-    · simp [UpperOk, intHi, h, intCast_lt_rat_iff_le_ceil_sub_one]
+/-- Combine two property maps (accounting for each schema's `additionalProperties` fallback). -/
+def mergeProps (p1 : List (String × Schema)) (a1 : Option Schema)
+    (p2 : List (String × Schema)) (a2 : Option Schema) : List (String × Schema) :=
+  let keys := (p1.map Prod.fst ++ p2.map Prod.fst).eraseDups
+  keys.map fun k =>
+    let s1 := (p1.lookup k).orElse fun () => a1
+    let s2 := (p2.lookup k).orElse fun () => a2
+    (k, (andOptSchema s1 s2).getD Schema.top)
 
-theorem intEmpty_iff (lo hi : Option Bound) :
-    intEmpty lo hi = true ↔ ¬ ∃ z : Int, LowerOk lo (z : Rat) ∧ UpperOk hi (z : Rat) := by
-  unfold intEmpty
-  cases hlo : intLo lo with
-  | none =>
-    cases hhi : intHi hi with
-    | none =>
-      simp only [Bool.false_eq_true, false_iff, Classical.not_not]
-      exact ⟨0, (intLo_iff lo 0).mpr (by simp [hlo]), (intHi_iff hi 0).mpr (by simp [hhi])⟩
-    | some h =>
-      simp only [Bool.false_eq_true, false_iff, Classical.not_not]
-      exact ⟨h, (intLo_iff lo h).mpr (by simp [hlo]),
-        (intHi_iff hi h).mpr (by intro h' hh; rw [hhi] at hh; cases hh; omega)⟩
-  | some l =>
-    cases hhi : intHi hi with
-    | none =>
-      simp only [Bool.false_eq_true, false_iff, Classical.not_not]
-      exact ⟨l, (intLo_iff lo l).mpr (by intro l' hl; rw [hlo] at hl; cases hl; omega),
-        (intHi_iff hi l).mpr (by simp [hhi])⟩
-    | some h =>
-      simp only [decide_eq_true_eq]
-      constructor
-      · intro hlt ⟨z, hzl, hzh⟩
-        have hl := (intLo_iff lo z).mp hzl l hlo
-        have hh := (intHi_iff hi z).mp hzh h hhi
-        omega
-      · intro hne
-        apply Classical.byContradiction
-        intro hge
-        have hle : l ≤ h := by omega
-        exact hne ⟨l,
-          (intLo_iff lo l).mpr (by intro l' hl; rw [hlo] at hl; cases hl; omega),
-          (intHi_iff hi l).mpr (by intro h' hh; rw [hhi] at hh; cases hh; exact hle)⟩
-
-/-! ## Rational and fractional (`den ≠ 1`) bounds -/
-
-/-- `old`'s lower bound implies `new`'s lower bound. -/
-def lowerSub : Option Bound → Option Bound → Bool
-  | _, none => true
-  | none, some _ => false
-  | some x, some y => decide (y.val < x.val) || (decide (y.val = x.val) && (x.excl || !y.excl))
-
-/-- `old`'s upper bound implies `new`'s upper bound. -/
-def upperSub : Option Bound → Option Bound → Bool
-  | _, none => true
-  | none, some _ => false
-  | some x, some y => decide (x.val < y.val) || (decide (x.val = y.val) && (x.excl || !y.excl))
-
-/-- Normalize a bound for non-integer rationals (`q.den ≠ 1`): an inclusive bound
-at an integer value is equivalent to an exclusive bound at that integer. -/
-def fracNorm : Option Bound → Option Bound
-  | none => none
-  | some b => some (if b.val.den = 1 then ⟨b.val, true⟩ else b)
-
-/-- Whether no non-integer rational satisfies both `lo` and `hi`. -/
-def fracEmpty (lo hi : Option Bound) : Bool :=
-  match lo, hi with
-  | some a, some b =>
-    decide (b.val < a.val) ||
-    (decide (a.val = b.val) && (a.excl || b.excl || decide (a.val.den = 1)))
-  | _, _ => false
-
-/-- If the non-integer rational interval is a singleton `{q}`, return `some q`. -/
-def fracSingleton (lo hi : Option Bound) : Option Rat :=
-  match lo, hi with
-  | some a, some b =>
-    if a.val = b.val && !a.excl && !b.excl && a.val.den != 1 then some a.val else none
+/-- Merge two atomic schemas into a single atomic schema that is implied by their conjunction. -/
+def mergeTwoAtoms : Schema → Schema → Option Schema
+  | .atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1,
+    .atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
+    -- Keep the first `multipleOf` / `enumAny` / `contains` when the other is `none` (always sound!).
+    let m := match m1, m2 with | some x, _ => some x | none, y => y
+    let e := match e1, e2 with | some x, _ => some x | none, y => y
+    let c := match c1, c2 with | some x, _ => some x | none, y => y
+    some (.atom (mergeScalar b1 b2) m e
+      (mergePrefix p1 i1 p2 i2) (andOptSchema i1 i2) (u1 || u2) c
+      (mergeProps pr1 a1 pr2 a2) (r1 ++ r2).eraseDups (andOptSchema a1 a2)
+      (meetMinOpt min1 min2) (meetMaxOpt max1 max2) (andOptSchema pn1 pn2)
+      (dr1 ++ dr2) (ds1 ++ ds2))
   | _, _ => none
 
-theorem lowerSub_sound {x y : Option Bound} {q : Rat} (h : lowerSub x y = true)
-    (hx : LowerOk x q) : LowerOk y q := by
-  match x, y with
-  | _, none => trivial
-  | none, some _ => simp [lowerSub] at h
-  | some x, some y =>
-    simp only [lowerSub, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true,
-      Bool.not_eq_true'] at h
-    simp only [LowerOk] at hx ⊢
-    cases hxe : x.excl <;> cases hye : y.excl <;> simp [hxe, hye] at hx h ⊢ <;> grind
+/-- Fold a list of schemas by merging consecutive atoms (ignoring non-atoms). -/
+def mergeAtomList : List Schema → Option Schema
+  | [] => none
+  | [s] => match s with | .atom .. => some s | _ => none
+  | s :: rest =>
+    match mergeAtomList rest with
+    | none => match s with | .atom .. => some s | _ => none
+    | some acc =>
+      match mergeTwoAtoms s acc with
+      | some m => some m
+      | none => some acc
 
-theorem upperSub_sound {x y : Option Bound} {q : Rat} (h : upperSub x y = true)
-    (hx : UpperOk x q) : UpperOk y q := by
-  match x, y with
-  | _, none => trivial
-  | none, some _ => simp [upperSub] at h
-  | some x, some y =>
-    simp only [upperSub, Bool.or_eq_true, decide_eq_true_eq, Bool.and_eq_true,
-      Bool.not_eq_true'] at h
-    simp only [UpperOk] at hx ⊢
-    cases hxe : x.excl <;> cases hye : y.excl <;> simp [hxe, hye] at hx h ⊢ <;> grind
+theorem andOptSchema_sound {o1 o2 : Option Schema} {v : JVal}
+    (h1 : ∀ s, o1 = some s → Accepts s v) (h2 : ∀ s, o2 = some s → Accepts s v) :
+    ∀ s, andOptSchema o1 o2 = some s → Accepts s v := by
+  cases o1 with
+  | none => exact h2
+  | some s1 =>
+    cases o2 with
+    | none => exact h1
+    | some s2 =>
+      intro s hs
+      simp only [andOptSchema, Option.some.injEq] at hs
+      subst hs
+      rw [Accepts]
+      intro t ht
+      simp only [List.mem_cons, List.not_mem_nil, or_false] at ht
+      rcases ht with rfl | rfl
+      · exact h1 _ rfl
+      · exact h2 _ rfl
 
-theorem fracNorm_lower_iff (b : Option Bound) {q : Rat} (hq : q.den ≠ 1) :
-    LowerOk (fracNorm b) q ↔ LowerOk b q := by
-  cases b with
-  | none => simp [fracNorm, LowerOk]
-  | some b =>
-    simp only [fracNorm]
-    split
-    · rename_i hden
-      have hne : b.val ≠ q := fun heq => hq (heq ▸ hden)
-      cases he : b.excl <;> simp [LowerOk, he]
-      grind
-    · rfl
-
-theorem fracNorm_upper_iff (b : Option Bound) {q : Rat} (hq : q.den ≠ 1) :
-    UpperOk (fracNorm b) q ↔ UpperOk b q := by
-  cases b with
-  | none => simp [fracNorm, UpperOk]
-  | some b =>
-    simp only [fracNorm]
-    split
-    · rename_i hden
-      have hne : b.val ≠ q := fun heq => hq (heq ▸ hden)
-      cases he : b.excl <;> simp [UpperOk, he]
-      grind
-    · rfl
-
-/-- Between any two rationals `a < b`, there is a non-integer rational strictly between them. -/
-theorem exists_frac_between {a b : Rat} (h : a < b) : ∃ q : Rat, q.den ≠ 1 ∧ a < q ∧ q < b := by
-  let m : Rat := (a + b) / 2
-  have ham : a < m := by grind
-  have hmb : m < b := by grind
-  by_cases hmd : m.den = 1
-  · let step : Rat := if (b - m) / 2 < 1 then (b - m) / 2 else 1 / 2
-    have hstep_pos : (0 : Rat) < step := by
-      dsimp [step]; split <;> grind
-    have hstep_lt_one : step < 1 := by
-      dsimp [step]; split <;> grind
-    have hstep_lt_bm : step < b - m := by
-      dsimp [step]; split <;> grind
-    refine ⟨m + step, ?_, by grind, by grind⟩
-    intro hden
-    have hm_int : m = (m.num : Rat) := rat_eq_intCast_of_den_eq_one hmd
-    have hms_int : m + step = ((m + step).num : Rat) := rat_eq_intCast_of_den_eq_one hden
-    have h1 : (m.num : Rat) < ((m + step).num : Rat) := by rw [← hm_int, ← hms_int]; grind
-    have h2 : ((m + step).num : Rat) < ((m.num + 1 : Int) : Rat) := by
-      have : ((m.num + 1 : Int) : Rat) = (m.num : Rat) + 1 := by simp [Rat.intCast_add]
-      rw [this, ← hm_int, ← hms_int]; grind
-    have hi1 : m.num < (m + step).num := Rat.intCast_lt_intCast.mp h1
-    have hi2 : (m + step).num < m.num + 1 := Rat.intCast_lt_intCast.mp h2
-    omega
-  · exact ⟨m, hmd, ham, hmb⟩
-
-/-- Above any rational `a`, there is a non-integer rational strictly above it. -/
-theorem exists_frac_above (a : Rat) : ∃ q : Rat, q.den ≠ 1 ∧ a < q := by
-  obtain ⟨q, hd, ha, _⟩ := exists_frac_between (show a < a + 1 by grind)
-  exact ⟨q, hd, ha⟩
-
-/-- Below any rational `b`, there is a non-integer rational strictly below it. -/
-theorem exists_frac_below (b : Rat) : ∃ q : Rat, q.den ≠ 1 ∧ q < b := by
-  obtain ⟨q, hd, _, hb⟩ := exists_frac_between (show b - 1 < b by grind)
-  exact ⟨q, hd, hb⟩
-
-theorem fracEmpty_iff (lo hi : Option Bound) :
-    fracEmpty lo hi = true ↔ ¬ ∃ q : Rat, q.den ≠ 1 ∧ LowerOk lo q ∧ UpperOk hi q := by
-  cases lo with
-  | none =>
-    cases hi with
-    | none =>
-      simp only [fracEmpty, Bool.false_eq_true, false_iff, Classical.not_not]
-      obtain ⟨q, hq, _⟩ := exists_frac_above 0
-      exact ⟨q, hq, trivial, trivial⟩
-    | some b =>
-      simp only [fracEmpty, Bool.false_eq_true, false_iff, Classical.not_not]
-      obtain ⟨q, hq, hlt⟩ := exists_frac_below b.val
-      refine ⟨q, hq, trivial, ?_⟩
-      cases he : b.excl <;> simp [UpperOk, he] <;> grind
-  | some a =>
-    cases hi with
-    | none =>
-      simp only [fracEmpty, Bool.false_eq_true, false_iff, Classical.not_not]
-      obtain ⟨q, hq, hgt⟩ := exists_frac_above a.val
-      refine ⟨q, hq, ?_, trivial⟩
-      cases he : a.excl <;> simp [LowerOk, he] <;> grind
-    | some b =>
-      simp only [fracEmpty, Bool.or_eq_true, Bool.and_eq_true, decide_eq_true_eq]
-      constructor
-      · intro h ⟨q, hq, hlo, hhi⟩
-        cases hae : a.excl <;> cases hbe : b.excl <;>
-          simp [LowerOk, UpperOk, hae, hbe] at h hlo hhi <;> grind
-      · intro hne
-        apply Classical.byContradiction
-        intro h
-        simp only [not_or, not_and] at h
-        obtain ⟨hnlt, heq⟩ := h
-        by_cases hlt : a.val < b.val
-        · obtain ⟨q, hq, haq, hqb⟩ := exists_frac_between hlt
-          apply hne
-          refine ⟨q, hq, ?_, ?_⟩
-          · cases hae : a.excl <;> simp [LowerOk, hae] <;> grind
-          · cases hbe : b.excl <;> simp [UpperOk, hbe] <;> grind
-        · have hab : a.val = b.val := by grind
-          have hcond := heq hab
-          simp only [Bool.not_eq_true] at hcond
-          obtain ⟨⟨hae, hbe⟩, hden⟩ := hcond
-          exact hne ⟨a.val, hden, by simp [LowerOk, hae], by simp [UpperOk, hbe, hab]⟩
-
-theorem fracSingleton_sound {lo hi : Option Bound} {q0 : Rat}
-    (h : fracSingleton lo hi = some q0) :
-    ∀ q : Rat, q.den ≠ 1 → LowerOk lo q → UpperOk hi q → q = q0 := by
-  unfold fracSingleton at h
-  cases lo <;> cases hi <;> simp at h
-  rename_i a b
-  obtain ⟨⟨⟨⟨hab, hae⟩, hbe⟩, _⟩, rfl⟩ := h
-  intro q _ hlo hhi
-  simp [LowerOk, UpperOk, hae, hbe, hab] at hlo hhi
-  grind
-
-/-! ## Length bounds -/
-
-/-- Whether no natural number satisfies both `lo` and `hi`. -/
-def lenEmpty (lo hi : Option Nat) : Bool :=
-  match lo, hi with
-  | some a, some b => decide (b < a)
-  | _, _ => false
-
-/-- `old`'s minimum length implies `new`'s minimum length. -/
-def lenLoSub (a b : Option Nat) : Bool :=
-  match b with
-  | none => true
-  | some m => decide (m ≤ a.getD 0)
-
-/-- `old`'s maximum length implies `new`'s maximum length. -/
-def lenHiSub (a b : Option Nat) : Bool :=
-  match b, a with
-  | none, _ => true
-  | some _, none => false
-  | some m, some n => decide (n ≤ m)
-
-theorem lenEmpty_iff (lo hi : Option Nat) :
-    lenEmpty lo hi = true ↔ ¬ ∃ n : Nat, LenOk lo hi n := by
-  cases lo with
-  | none =>
-    cases hi with
-    | none => simp [lenEmpty, LenOk]
-    | some b =>
-      simp only [lenEmpty, Bool.false_eq_true, false_iff, Classical.not_not]
-      exact ⟨0, by simp [LenOk]⟩
-  | some a =>
-    cases hi with
-    | none =>
-      simp only [lenEmpty, Bool.false_eq_true, false_iff, Classical.not_not]
-      exact ⟨a, by simp [LenOk]⟩
-    | some b =>
-      simp only [lenEmpty, decide_eq_true_eq]
-      constructor
-      · intro hlt ⟨n, h1, h2⟩
-        have := h1 a rfl
-        have := h2 b rfl
-        omega
-      · intro hne
-        apply Classical.byContradiction
-        intro h
-        exact hne ⟨a, by simp [LenOk]; omega⟩
-
-theorem lenSub_sound {a a' b b' : Option Nat} {n : Nat} (hlo : lenLoSub a b = true)
-    (hhi : lenHiSub a' b' = true) (h : LenOk a a' n) : LenOk b b' n := by
-  obtain ⟨h1, h2⟩ := h
-  constructor
-  · intro m hm
-    subst hm
-    cases a with
-    | none => simp [lenLoSub] at hlo; omega
-    | some k => simp [lenLoSub] at hlo; have := h1 k rfl; omega
-  · intro m hm
-    subst hm
-    cases a' with
-    | none => simp [lenHiSub] at hhi
-    | some k => simp [lenHiSub] at hhi; have := h2 k rfl; omega
-
-/-! ## Scalar emptiness and complete scalar subsumption -/
-
-/-- Whether a scalar accepts no JSON values at all. -/
-def scalarEmpty (a : Scalar) : Bool :=
-  match a.enum with
-  | some es => es.all (fun p => !scalarB a p.toJVal)
-  | none =>
-    !a.types.null &&
-    !a.types.bool &&
-    (!a.types.int || intEmpty a.lower a.upper) &&
-    (!a.types.frac || fracEmpty a.lower a.upper) &&
-    (!a.types.str || lenEmpty a.minLength a.maxLength) &&
-    (!a.types.arr || lenEmpty a.minItems a.maxItems) &&
-    !a.types.obj
-
-/-- Integer kind subsumption (handles `b.enum` via pigeonhole on bounded intervals). -/
-def intKindSub (a b : Scalar) : Bool :=
-  !a.types.int || intEmpty a.lower a.upper ||
-  match b.enum with
-  | none =>
-    b.types.int &&
-    intLoSub (intLo a.lower) (intLo b.lower) &&
-    intHiSub (intHi a.upper) (intHi b.upper)
-  | some es =>
-    match intLo a.lower, intHi a.upper with
-    | some l, some h =>
-      decide (l ≤ h) &&
-      decide ((h - l).toNat < es.length) &&
-      (List.range ((h - l).toNat + 1)).all (fun i => scalarB b (.num ((l + (i : Int) : Int) : Rat)))
-    | _, _ => false
-
-/-- Fractional kind subsumption (handles singleton intervals and integer-boundary normalization). -/
-def fracKindSub (a b : Scalar) : Bool :=
-  !a.types.frac || fracEmpty a.lower a.upper ||
-  match fracSingleton a.lower a.upper with
-  | some q0 => scalarB b (.num q0)
-  | none =>
-    b.enum.isNone && b.types.frac &&
-    lowerSub (fracNorm a.lower) (fracNorm b.lower) &&
-    upperSub (fracNorm a.upper) (fracNorm b.upper)
-
-/-- String kind subsumption (handles `maxLength = some 0`, where `""` is the only value). -/
-def strKindSub (a b : Scalar) : Bool :=
-  !a.types.str || lenEmpty a.minLength a.maxLength ||
-  if a.maxLength == some 0 then
-    scalarB b (.str "")
-  else
-    b.enum.isNone && b.types.str &&
-    lenLoSub a.minLength b.minLength &&
-    lenHiSub a.maxLength b.maxLength
-
-/-- Array kind subsumption. -/
-def arrKindSub (a b : Scalar) : Bool :=
-  !a.types.arr || lenEmpty a.minItems a.maxItems ||
-  (b.enum.isNone && b.types.arr &&
-   lenLoSub a.minItems b.minItems &&
-   lenHiSub a.maxItems b.maxItems)
-
-/-- Exact (sound, and complete on the decidable fragment) condition for
-`∀ v, ScalarAccepts a v → ScalarAccepts b v`. -/
-def scalarSub (a b : Scalar) : Bool :=
-  match a.enum with
-  | some es => es.all (fun p => !scalarB a p.toJVal || scalarB b p.toJVal)
-  | none =>
-    (!a.types.null || scalarB b .null) &&
-    (!a.types.bool || (scalarB b (.bool true) && scalarB b (.bool false))) &&
-    intKindSub a b &&
-    fracKindSub a b &&
-    strKindSub a b &&
-    arrKindSub a b &&
-    (!a.types.obj || (b.enum.isNone && b.types.obj))
-
-theorem scalarEmpty_iff (a : Scalar) :
-    scalarEmpty a = true ↔ ¬ ∃ v, ScalarAccepts a v := by
-  unfold scalarEmpty
-  cases he : a.enum with
-  | some es =>
-    simp only [List.all_eq_true, Bool.not_eq_true', ← Bool.not_eq_true, scalarB_iff]
-    constructor
-    · intro h ⟨v, hv⟩
-      obtain ⟨p, hp, rfl⟩ := hv.2.2.2.2 es he
-      exact h p hp hv
-    · intro hne p hp hv
-      exact hne ⟨p.toJVal, hv⟩
-  | none =>
-    simp only [Bool.and_eq_true, Bool.or_eq_true, Bool.not_eq_true']
-    constructor
-    · rintro ⟨⟨⟨⟨⟨⟨hnull, hbool⟩, hint⟩, hfrac⟩, hstr⟩, harr⟩, hobj⟩ ⟨v, hv⟩
-      obtain ⟨ht, hn, hs, ha, _⟩ := hv
-      cases v with
-      | null => simp [JVal.kind, Kinds.allows, hnull] at ht
-      | bool b => simp [JVal.kind, Kinds.allows, hbool] at ht
-      | num q =>
-        by_cases hden : q.den = 1
-        · rcases hint with hint | hempty
-          · simp [JVal.kind, hden, Kinds.allows, hint] at ht
-          · have hne := (intEmpty_iff a.lower a.upper).mp hempty
-            have hq := rat_eq_intCast_of_den_eq_one hden
-            have ⟨hl, hu⟩ := hn q rfl
-            rw [hq] at hl hu
-            exact hne ⟨q.num, hl, hu⟩
-        · rcases hfrac with hfrac | hempty
-          · simp [JVal.kind, hden, Kinds.allows, hfrac] at ht
-          · have hne := (fracEmpty_iff a.lower a.upper).mp hempty
-            have ⟨hl, hu⟩ := hn q rfl
-            exact hne ⟨q, hden, hl, hu⟩
-      | str t =>
-        rcases hstr with hstr | hempty
-        · simp [JVal.kind, Kinds.allows, hstr] at ht
-        · exact (lenEmpty_iff a.minLength a.maxLength).mp hempty ⟨t.length, hs t rfl⟩
-      | arr xs =>
-        rcases harr with harr | hempty
-        · simp [JVal.kind, Kinds.allows, harr] at ht
-        · exact (lenEmpty_iff a.minItems a.maxItems).mp hempty ⟨xs.length, ha xs rfl⟩
-      | obj kvs => simp [JVal.kind, Kinds.allows, hobj] at ht
-    · intro hne
-      have hnull : a.types.null = false := by
-        cases h : a.types.null
+theorem lookup_map_pair {α : Type} (keys : List String) (f : String → α) (k : String) :
+    (keys.map fun key => (key, f key)).lookup k = if keys.contains k then some (f k) else none := by
+  induction keys with
+  | nil => simp
+  | cons hd tl ih =>
+    simp only [List.map_cons, List.lookup, List.contains_cons]
+    cases heq : (k == hd) with
+    | true =>
+      have hkh : k = hd := beq_iff_eq.1 heq
+      subst hkh
+      simp
+    | false =>
+      have hne : (hd == k) = false := by
+        cases h : (hd == k)
         · rfl
-        · exfalso; apply hne; refine ⟨.null, ?_⟩
-          simp [ScalarAccepts, JVal.kind, Kinds.allows, h, he]
-      have hbool : a.types.bool = false := by
-        cases h : a.types.bool
-        · rfl
-        · exfalso; apply hne; refine ⟨.bool true, ?_⟩
-          simp [ScalarAccepts, JVal.kind, Kinds.allows, h, he]
-      have hint : a.types.int = false ∨ intEmpty a.lower a.upper = true := by
-        cases h : a.types.int
-        · left; rfl
-        · right
-          rw [intEmpty_iff]
-          rintro ⟨z, hl, hu⟩
-          apply hne
-          refine ⟨.num (z : Rat), ?_⟩
-          simp [ScalarAccepts, JVal.kind, Kinds.allows, h, he, hl, hu]
-      have hfrac : a.types.frac = false ∨ fracEmpty a.lower a.upper = true := by
-        cases h : a.types.frac
-        · left; rfl
-        · right
-          rw [fracEmpty_iff]
-          rintro ⟨q, hq, hl, hu⟩
-          apply hne
-          refine ⟨.num q, ?_⟩
-          simp [ScalarAccepts, JVal.kind, hq, Kinds.allows, h, he, hl, hu]
-      have hstr : a.types.str = false ∨ lenEmpty a.minLength a.maxLength = true := by
-        cases h : a.types.str
-        · left; rfl
-        · right
-          rw [lenEmpty_iff]
-          rintro ⟨n, hlen⟩
-          apply hne
-          refine ⟨.str (String.ofList (List.replicate n 'a')), ?_⟩
-          simp [ScalarAccepts, JVal.kind, Kinds.allows, h, he, hlen]
-      have harr : a.types.arr = false ∨ lenEmpty a.minItems a.maxItems = true := by
-        cases h : a.types.arr
-        · left; rfl
-        · right
-          rw [lenEmpty_iff]
-          rintro ⟨n, hlen⟩
-          apply hne
-          refine ⟨.arr (List.replicate n .null), ?_⟩
-          simp [ScalarAccepts, JVal.kind, Kinds.allows, h, he, hlen]
-      have hobj : a.types.obj = false := by
-        cases h : a.types.obj
-        · rfl
-        · exfalso; apply hne; refine ⟨.obj [], ?_⟩
-          simp [ScalarAccepts, JVal.kind, Kinds.allows, h, he]
-      exact ⟨⟨⟨⟨⟨⟨hnull, hbool⟩, hint⟩, hfrac⟩, hstr⟩, harr⟩, hobj⟩
+        · have := beq_iff_eq.1 h; subst this; simp at heq
+      simp [ih]
 
-theorem intKindSub_sound {a b : Scalar} {q : Rat} (h : intKindSub a b = true)
-    (hden : q.den = 1) (hv : ScalarAccepts a (.num q)) : ScalarAccepts b (.num q) := by
-  have hq : q = (q.num : Rat) := rat_eq_intCast_of_den_eq_one hden
-  obtain ⟨ht, hn, _, _, _⟩ := hv
-  have hat : a.types.int = true := by simpa [JVal.kind, hden, Kinds.allows] using ht
-  obtain ⟨hl, hu⟩ := hn q rfl
-  rw [hq] at hl hu ⊢
-  unfold intKindSub at h
-  simp only [hat, Bool.not_true, Bool.false_or, Bool.or_eq_true] at h
-  rcases h with hempty | h
-  · exact absurd ⟨q.num, hl, hu⟩ ((intEmpty_iff a.lower a.upper).mp hempty)
-  · cases hbe : b.enum with
-    | none =>
-      rw [hbe] at h
-      simp only [Bool.and_eq_true] at h
-      obtain ⟨⟨hbt, hlo⟩, hhi⟩ := h
-      refine ⟨by simpa [JVal.kind, Kinds.allows] using hbt, ?_, by simp, by simp, by simp [hbe]⟩
-      rintro q' hq'
-      cases hq'
-      constructor
-      · rw [intLo_iff]
-        intro bl hbl
-        cases hal : intLo a.lower with
-        | none => simp [intLoSub, hal, hbl] at hlo
-        | some al =>
-          simp [intLoSub, hal, hbl] at hlo
-          have := (intLo_iff a.lower q.num).mp hl al hal
-          omega
-      · rw [intHi_iff]
-        intro bh hbh
-        cases hah : intHi a.upper with
-        | none => simp [intHiSub, hah, hbh] at hhi
-        | some ah =>
-          simp [intHiSub, hah, hbh] at hhi
-          have := (intHi_iff a.upper q.num).mp hu ah hah
-          omega
-    | some es =>
-      rw [hbe] at h
-      cases hal : intLo a.lower with
-      | none => simp [hal] at h
-      | some l =>
-        cases hah : intHi a.upper with
-        | none => simp [hal, hah] at h
-        | some hi =>
-          simp only [hal, hah, Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true,
-            List.mem_range] at h
-          obtain ⟨⟨_, _⟩, hall⟩ := h
-          have hzl := (intLo_iff a.lower q.num).mp hl l hal
-          have hzh := (intHi_iff a.upper q.num).mp hu hi hah
-          have hidx : (q.num - l).toNat < (hi - l).toNat + 1 := by omega
-          have hsat := hall (q.num - l).toNat hidx
-          have heq : l + ((q.num - l).toNat : Int) = q.num := by omega
-          rw [heq] at hsat
-          exact (scalarB_iff b (.num (q.num : Rat))).mp hsat
-
-theorem fracKindSub_sound {a b : Scalar} {q : Rat} (h : fracKindSub a b = true)
-    (hden : q.den ≠ 1) (hv : ScalarAccepts a (.num q)) : ScalarAccepts b (.num q) := by
-  obtain ⟨ht, hn, _, _, _⟩ := hv
-  have hat : a.types.frac = true := by simpa [JVal.kind, hden, Kinds.allows] using ht
-  obtain ⟨hl, hu⟩ := hn q rfl
-  unfold fracKindSub at h
-  simp only [hat, Bool.not_true, Bool.false_or, Bool.or_eq_true] at h
-  rcases h with hempty | h
-  · exact absurd ⟨q, hden, hl, hu⟩ ((fracEmpty_iff a.lower a.upper).mp hempty)
-  · cases hsing : fracSingleton a.lower a.upper with
-    | some q0 =>
-      rw [hsing] at h
-      have heq := fracSingleton_sound hsing q hden hl hu
-      subst heq
-      exact (scalarB_iff b (.num q)).mp h
-    | none =>
-      rw [hsing] at h
-      simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at h
-      obtain ⟨⟨⟨hbe, hbt⟩, hlo⟩, hhi⟩ := h
-      refine ⟨by simpa [JVal.kind, hden, Kinds.allows] using hbt, ?_, by simp, by simp,
-        by simp [hbe]⟩
-      rintro q' hq'
-      cases hq'
-      have hl' := (fracNorm_lower_iff a.lower hden).mpr hl
-      have hu' := (fracNorm_upper_iff a.upper hden).mpr hu
-      exact ⟨(fracNorm_lower_iff b.lower hden).mp (lowerSub_sound hlo hl'),
-        (fracNorm_upper_iff b.upper hden).mp (upperSub_sound hhi hu')⟩
-
-theorem strKindSub_sound {a b : Scalar} {t : String} (h : strKindSub a b = true)
-    (hv : ScalarAccepts a (.str t)) : ScalarAccepts b (.str t) := by
-  obtain ⟨ht, _, hs, _, _⟩ := hv
-  have hat : a.types.str = true := by simpa [JVal.kind, Kinds.allows] using ht
-  have hlen := hs t rfl
-  unfold strKindSub at h
-  simp only [hat, Bool.not_true, Bool.false_or, Bool.or_eq_true] at h
-  rcases h with hempty | h
-  · exact absurd ⟨t.length, hlen⟩ ((lenEmpty_iff a.minLength a.maxLength).mp hempty)
-  · split at h
-    · rename_i hmax0
-      simp only [beq_iff_eq] at hmax0
-      have h0 : t.length = 0 := by have := hlen.2 0 hmax0; omega
-      have hte : t = "" := String.length_eq_zero_iff.mp h0
-      subst hte
-      exact (scalarB_iff b (.str "")).mp h
-    · simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at h
-      obtain ⟨⟨⟨hbe, hbt⟩, hlo⟩, hhi⟩ := h
-      refine ⟨by simpa [JVal.kind, Kinds.allows] using hbt, by simp, ?_, by simp, by simp [hbe]⟩
-      rintro t' ht'
-      cases ht'
-      exact lenSub_sound hlo hhi hlen
-
-theorem arrKindSub_sound {a b : Scalar} {xs : List JVal} (h : arrKindSub a b = true)
-    (hv : ScalarAccepts a (.arr xs)) : ScalarAccepts b (.arr xs) := by
-  obtain ⟨ht, _, _, ha, _⟩ := hv
-  have hat : a.types.arr = true := by simpa [JVal.kind, Kinds.allows] using ht
-  have hlen := ha xs rfl
-  unfold arrKindSub at h
-  simp only [hat, Bool.not_true, Bool.false_or, Bool.or_eq_true] at h
-  rcases h with hempty | h
-  · exact absurd ⟨xs.length, hlen⟩ ((lenEmpty_iff a.minItems a.maxItems).mp hempty)
-  · simp only [Bool.and_eq_true, Option.isNone_iff_eq_none] at h
-    obtain ⟨⟨⟨hbe, hbt⟩, hlo⟩, hhi⟩ := h
-    refine ⟨by simpa [JVal.kind, Kinds.allows] using hbt, by simp, by simp, ?_, by simp [hbe]⟩
-    rintro xs' hxs'
-    cases hxs'
-    exact lenSub_sound hlo hhi hlen
-
-theorem scalarSub_sound {a b : Scalar} {v : JVal} (h : scalarSub a b = true)
-    (hv : ScalarAccepts a v) : ScalarAccepts b v := by
-  unfold scalarSub at h
-  cases he : a.enum with
-  | some es =>
-    rw [he, List.all_eq_true] at h
-    obtain ⟨p, hp, rfl⟩ := hv.2.2.2.2 es he
-    have := h p hp
-    rw [Bool.or_eq_true, Bool.not_eq_true', ← Bool.not_eq_true, scalarB_iff, scalarB_iff] at this
-    rcases this with h' | h'
-    · exact absurd hv h'
-    · exact h'
-  | none =>
-    rw [he] at h
-    simp only [Bool.and_eq_true] at h
-    obtain ⟨⟨⟨⟨⟨⟨hnull, hbool⟩, hint⟩, hfrac⟩, hstr⟩, harr⟩, hobj⟩ := h
-    cases v with
-    | null =>
-      have hat : a.types.null = true := by simpa [JVal.kind, Kinds.allows] using hv.1
-      simp only [hat, Bool.not_true, Bool.false_or] at hnull
-      exact (scalarB_iff b .null).mp hnull
-    | bool bv =>
-      have hat : a.types.bool = true := by simpa [JVal.kind, Kinds.allows] using hv.1
-      simp only [hat, Bool.not_true, Bool.false_or, Bool.and_eq_true] at hbool
-      cases bv
-      · exact (scalarB_iff b (.bool false)).mp hbool.2
-      · exact (scalarB_iff b (.bool true)).mp hbool.1
-    | num q =>
-      by_cases hden : q.den = 1
-      · exact intKindSub_sound hint hden hv
-      · exact fracKindSub_sound hfrac hden hv
-    | str t => exact strKindSub_sound hstr hv
-    | arr xs => exact arrKindSub_sound harr hv
-    | obj kvs =>
-      have hat : a.types.obj = true := by simpa [JVal.kind, Kinds.allows] using hv.1
-      simp only [hat, Bool.not_true, Bool.false_or, Bool.and_eq_true,
-        Option.isNone_iff_eq_none] at hobj
-      exact ⟨by simpa [JVal.kind, Kinds.allows] using hobj.2, by simp, by simp, by simp,
-        by simp [hobj.1]⟩
-
-/-! ## Object emptiness and complete flat schema subsumption -/
-
-/-- The non-object restriction of a scalar. -/
-def Scalar.withoutObj (s : Scalar) : Scalar :=
-  { s with types := { s.types with obj := false } }
-
-/-- Whether a schema accepts no object values at all. -/
-def objEmpty (a : Schema) : Bool :=
-  !a.base.types.obj || a.base.enum.isSome || a.required.any (fun k => scalarEmpty (a.propSchema k))
-
-/-- Sufficient and necessary condition for the object part of `Compatible`. -/
-def objSub (a b : Schema) : Bool :=
-  b.base.types.obj &&
-  b.base.enum.isNone &&
-  b.required.all (fun k => a.required.contains k) &&
-  a.props.all (fun p => scalarSub p.2 (b.propSchema p.1)) &&
-  b.props.all (fun p => (a.props.lookup p.1).isSome || scalarSub a.additional p.2) &&
-  scalarSub a.additional b.additional
-
-/-- Complete decision procedure for `Compatible a b` on the flat schema model. -/
-def subsumes (a b : Schema) : Bool :=
-  scalarSub a.base.withoutObj b.base && (objEmpty a || objSub a b)
-
-theorem lookup_mem {α : Type} {l : List (String × α)} {k : String} {v : α}
-    (h : l.lookup k = some v) : (k, v) ∈ l := by
+theorem lookup_isSome_iff_mem_map_fst {α : Type} (l : List (String × α)) (k : String) :
+    (l.lookup k).isSome ↔ k ∈ l.map Prod.fst := by
   induction l with
-  | nil => simp [List.lookup] at h
+  | nil => simp
   | cons p t ih =>
-    obtain ⟨k', v'⟩ := p
-    by_cases hk : k = k'
-    · subst hk
-      simp [List.lookup] at h
-      simp [h]
-    · have hk' : (k == k') = false := by simp [hk]
-      simp only [List.lookup, hk'] at h
-      exact List.mem_cons_of_mem _ (ih h)
+    simp only [List.lookup, List.map_cons, List.mem_cons]
+    cases heq : (k == p.1) with
+    | true =>
+      have := beq_iff_eq.1 heq
+      simp [this]
+    | false =>
+      have hne : k ≠ p.1 := fun h => by subst h; simp at heq
+      simp only [ih]
+      exact ⟨Or.inr, fun h => h.elim (fun he => False.elim (hne he)) id⟩
 
-theorem objEmpty_sound {a : Schema} (h : objEmpty a = true) {kvs : List (String × JVal)}
-    (ha : Accepts a (.obj kvs)) : False := by
-  simp only [objEmpty, Bool.or_eq_true, Bool.not_eq_true', Option.isSome_iff_exists,
-    List.any_eq_true] at h
-  obtain ⟨hb, hobj⟩ := ha
-  rcases h with (hno | ⟨es, hes⟩) | ⟨k, hk, hempty⟩
-  · have := hb.1
-    simp [JVal.kind, Kinds.allows, hno] at this
-  · obtain ⟨p, _, hp⟩ := hb.2.2.2.2 es hes
-    cases p <;> simp [Prim.toJVal] at hp
-  · obtain ⟨hreq, hprop⟩ := hobj kvs rfl
-    obtain ⟨x, hx⟩ := hreq k hk
-    exact (scalarEmpty_iff (a.propSchema k)).mp hempty ⟨x, hprop k x hx⟩
-
-theorem objSub_prop {a b : Schema} (h : objSub a b = true) (k : String) {x : JVal}
-    (hx : ScalarAccepts (a.propSchema k) x) : ScalarAccepts (b.propSchema k) x := by
-  simp only [objSub, Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true] at h
-  obtain ⟨⟨⟨⟨⟨_, _⟩, _⟩, hap⟩, hbp⟩, hadd⟩ := h
-  cases ha : a.props.lookup k with
-  | some sa =>
-    have hs : a.propSchema k = sa := by simp [Schema.propSchema, ha]
-    rw [hs] at hx
-    exact scalarSub_sound (hap (k, sa) (lookup_mem ha)) hx
-  | none =>
-    have hs : a.propSchema k = a.additional := by simp [Schema.propSchema, ha]
-    rw [hs] at hx
-    cases hb : b.props.lookup k with
-    | some sb =>
-      have hs' : b.propSchema k = sb := by simp [Schema.propSchema, hb]
-      rw [hs']
-      rcases hbp (k, sb) (lookup_mem hb) with h' | h'
-      · simp [ha] at h'
-      · exact scalarSub_sound h' hx
-    | none =>
-      have hs' : b.propSchema k = b.additional := by simp [Schema.propSchema, hb]
-      rw [hs']
-      exact scalarSub_sound hadd hx
-
-theorem objSub_required {a b : Schema} (h : objSub a b = true) {k : String}
-    (hk : k ∈ b.required) : k ∈ a.required := by
-  simp only [objSub, Bool.and_eq_true, List.all_eq_true, List.contains_iff_mem] at h
-  exact h.1.1.1.2 k hk
-
-/-- Soundness of the subsumption test. -/
-theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b := by
-  intro v ⟨hbase, hobj⟩
-  simp only [subsumes, Bool.and_eq_true, Bool.or_eq_true] at h
-  obtain ⟨hsc, ho⟩ := h
-  cases v with
-  | obj kvs =>
-    rcases ho with hempty | ho
-    · exact absurd ⟨hbase, hobj⟩ (objEmpty_sound hempty)
-    · obtain ⟨hreq, hprop⟩ := hobj kvs rfl
-      have hbt : b.base.types.obj = true := by
-        simp only [objSub, Bool.and_eq_true] at ho; exact ho.1.1.1.1.1
-      have hbe : b.base.enum = none := by
-        simp only [objSub, Bool.and_eq_true, Option.isNone_iff_eq_none] at ho; exact ho.1.1.1.1.2
-      refine ⟨⟨by simpa [JVal.kind, Kinds.allows] using hbt, by simp, by simp, by simp,
-        by simp [hbe]⟩, ?_⟩
-      rintro kvs' h'
-      cases h'
-      exact ⟨fun k hk => hreq k (objSub_required ho hk),
-        fun k x hx => objSub_prop ho k (hprop k x hx)⟩
-  | null =>
-    have hbase' : ScalarAccepts a.base.withoutObj .null := by
-      simpa [ScalarAccepts, Scalar.withoutObj, JVal.kind, Kinds.allows] using hbase
-    exact ⟨scalarSub_sound hsc hbase', by simp⟩
-  | bool bv =>
-    have hbase' : ScalarAccepts a.base.withoutObj (.bool bv) := by
-      simpa [ScalarAccepts, Scalar.withoutObj, JVal.kind, Kinds.allows] using hbase
-    exact ⟨scalarSub_sound hsc hbase', by simp⟩
-  | num q =>
-    have hbase' : ScalarAccepts a.base.withoutObj (.num q) := by
-      obtain ⟨ht, hn, hs, ha, he⟩ := hbase
-      refine ⟨?_, hn, hs, ha, he⟩
-      by_cases hd : q.den = 1 <;> simp [JVal.kind, hd, Scalar.withoutObj, Kinds.allows] at ht ⊢ <;> exact ht
-    exact ⟨scalarSub_sound hsc hbase', by simp⟩
-  | str t =>
-    have hbase' : ScalarAccepts a.base.withoutObj (.str t) := by
-      simpa [ScalarAccepts, Scalar.withoutObj, JVal.kind, Kinds.allows] using hbase
-    exact ⟨scalarSub_sound hsc hbase', by simp⟩
-  | arr xs =>
-    have hbase' : ScalarAccepts a.base.withoutObj (.arr xs) := by
-      simpa [ScalarAccepts, Scalar.withoutObj, JVal.kind, Kinds.allows] using hbase
-    exact ⟨scalarSub_sound hsc hbase', by simp⟩
-
-/-! ## Completeness theorems for the decidable fragment -/
-
-/-- Pigeonhole for `Nodup` lists: if every element of `xs` is in `ys`, then `xs.length ≤ ys.length`. -/
-theorem nodup_length_le_of_subset {α : Type} [DecidableEq α] :
-    ∀ (xs ys : List α), xs.Nodup → (∀ x ∈ xs, x ∈ ys) → xs.length ≤ ys.length
-  | [], _, _, _ => by simp
-  | x :: xt, ys, hnd, hsub => by
-    rw [List.nodup_cons] at hnd
-    have hx : x ∈ ys := hsub x (List.mem_cons_self ..)
-    have hsub2 : ∀ y ∈ xt, y ∈ ys.erase x := by
-      intro y hy
-      have hne : y ≠ x := fun h => hnd.1 (h ▸ hy)
-      exact (List.mem_erase_of_ne hne).mpr (hsub y (List.mem_cons_of_mem _ hy))
-    have ih := nodup_length_le_of_subset xt (ys.erase x) hnd.2 hsub2
-    have her : (ys.erase x).length + 1 = ys.length := by
-      rw [List.length_erase_of_mem hx]
-      have : 0 < ys.length := List.length_pos_of_mem hx
-      omega
-    simp only [List.length_cons]
-    omega
-
-/-- Mapping an injective function over a `Nodup` list preserves `Nodup`. -/
-theorem nodup_map_of_inj {α β : Type} {f : α → β} (hinj : ∀ x y, f x = f y → x = y) :
-    ∀ {xs : List α}, xs.Nodup → (xs.map f).Nodup
-  | [], _ => List.nodup_nil
-  | x :: xt, hnd => by
-    rw [List.nodup_cons] at hnd
-    rw [List.map_cons, List.nodup_cons]
-    refine ⟨fun hm => ?_, nodup_map_of_inj hinj hnd.2⟩
-    rw [List.mem_map] at hm
-    obtain ⟨y, hy, hfy⟩ := hm
-    exact hnd.1 (hinj y x hfy ▸ hy)
-
-/-- A list of primitives cannot contain all integers in a range of length `es.length + 1`. -/
-theorem exists_int_not_in_prims (l : Int) (es : List Prim) :
-    ∃ i : Nat, i ≤ es.length ∧ ∀ p ∈ es, p.toJVal ≠ .num ((l + (i : Int) : Int) : Rat) := by
-  let nums : List Int := es.filterMap fun p =>
-    match p with
-    | .num q => if q.den = 1 then some q.num else none
-    | _ => none
-  have hlen : nums.length ≤ es.length := by
-    dsimp [nums]
-    induction es with
-    | nil => simp
-    | cons p t ih =>
-      simp only [List.filterMap_cons]
-      cases p with
-      | num q =>
-        by_cases hd : q.den = 1 <;> simp [hd] <;> omega
-      | null | bool _ | str _ => simp; omega
-  have hex : ∃ i ∈ List.range (es.length + 1), l + (i : Int) ∉ nums := by
-    apply Classical.byContradiction
-    intro hall
-    simp only [not_exists, not_and, Classical.not_not] at hall
-    have hsub : ∀ x ∈ (List.range (es.length + 1)).map (fun i : Nat => l + (i : Int)), x ∈ nums := by
-      intro x hx
-      rw [List.mem_map] at hx
-      obtain ⟨i, hi, rfl⟩ := hx
-      exact hall i hi
-    have hnd : ((List.range (es.length + 1)).map (fun i : Nat => l + (i : Int))).Nodup :=
-      nodup_map_of_inj (fun _ _ hij => by omega) List.nodup_range
-    have := nodup_length_le_of_subset _ nums hnd hsub
-    simp only [List.length_map, List.length_range] at this
-    omega
-  obtain ⟨i, hi, hnot⟩ := hex
-  rw [List.mem_range] at hi
-  refine ⟨i, by omega, ?_⟩
-  intro p hp heq
-  apply hnot
-  dsimp [nums]
-  rw [List.mem_filterMap]
-  refine ⟨p, hp, ?_⟩
-  cases p with
-  | num q =>
-    simp only [Prim.toJVal, JVal.num.injEq] at heq
-    subst heq
-    rfl
-  | null | bool _ | str _ => simp [Prim.toJVal] at heq
-
-/-- Any non-empty, non-singleton fractional interval contains infinitely many non-integer rationals,
-so it cannot be contained in any finite `enum`. -/
-theorem exists_frac_not_in_prims {lo hi : Option Bound}
-    (hne : fracEmpty lo hi = false) (hns : fracSingleton lo hi = none) (es : List Prim) :
-    ∃ q : Rat, q.den ≠ 1 ∧ LowerOk lo q ∧ UpperOk hi q ∧ ∀ p ∈ es, p.toJVal ≠ .num q := by
-  have hopen : ∃ a b : Rat, a < b ∧ ∀ q : Rat, a < q → q < b → LowerOk lo q ∧ UpperOk hi q := by
-    cases lo with
-    | none =>
-      cases hi with
-      | none => exact ⟨0, 1, by grind, fun _ _ _ => ⟨trivial, trivial⟩⟩
-      | some b =>
-        refine ⟨b.val - 1, b.val, by grind, fun q _ hqb => ⟨trivial, ?_⟩⟩
-        cases hbe : b.excl <;> simp [UpperOk, hbe] <;> grind
-    | some a =>
-      cases hi with
-      | none =>
-        refine ⟨a.val, a.val + 1, by grind, fun q haq _ => ⟨?_, trivial⟩⟩
-        cases hae : a.excl <;> simp [LowerOk, hae] <;> grind
-      | some b =>
-        have hlt : a.val < b.val := by
-          simp only [fracEmpty, Bool.or_eq_false_iff, Bool.and_eq_false_iff,
-            decide_eq_false_iff_not] at hne
-          simp only [fracSingleton, Bool.and_eq_true, decide_eq_true_eq, Bool.not_eq_true',
-            bne_iff_ne] at hns
-          apply Classical.byContradiction
-          intro hge
-          have hab : a.val = b.val := by grind
-          rcases hne.2 with hne' | hcond
-          · exact hne' hab
-          · obtain ⟨⟨hae, hbe⟩, hden⟩ := hcond
-            have hden' : b.val.den ≠ 1 := hab ▸ hden
-            rw [hab, hae, hbe] at hns
-            simp [hden'] at hns
-        refine ⟨a.val, b.val, hlt, fun q haq hqb => ⟨?_, ?_⟩⟩
-        · cases hae : a.excl <;> simp [LowerOk, hae] <;> grind
-        · cases hbe : b.excl <;> simp [UpperOk, hbe] <;> grind
-  obtain ⟨a, b, hab, hin⟩ := hopen
-  have hbuild : ∀ (n : Nat) (x y : Rat), x < y →
-      ∃ qs : List Rat, qs.length = n ∧ qs.Nodup ∧
-        ∀ q ∈ qs, q.den ≠ 1 ∧ x < q ∧ q < y := by
-    intro n
-    induction n with
-    | zero => intro x y _; exact ⟨[], rfl, List.nodup_nil, by simp⟩
-    | succ k ih =>
-      intro x y hxy
-      obtain ⟨q0, hq0d, hxq0, hq0y⟩ := exists_frac_between hxy
-      obtain ⟨qs, hlen, hnd, hmem⟩ := ih q0 y hq0y
-      refine ⟨q0 :: qs, by simp [hlen], ?_, ?_⟩
-      · rw [List.nodup_cons]
-        refine ⟨fun hq0m => ?_, hnd⟩
-        have := (hmem q0 hq0m).2.1
-        grind
+theorem mergeTwoAtoms_sound {s1 s2 m : Schema} {v : JVal}
+    (hm : mergeTwoAtoms s1 s2 = some m) (h1 : Accepts s1 v) (h2 : Accepts s2 v) :
+    Accepts m v := by
+  cases s1 with
+  | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ => simp [mergeTwoAtoms] at hm
+  | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
+    cases s2 with
+    | allOf _ | anyOf _ | oneOf _ | not _ | cond _ _ _ => simp [mergeTwoAtoms] at hm
+    | atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
+      simp only [mergeTwoAtoms, Option.some.injEq] at hm
+      subst hm
+      rw [Accepts] at h1 h2 ⊢
+      obtain ⟨h1s, h1m, h1e, h1arr, h1obj⟩ := h1
+      obtain ⟨h2s, h2m, h2e, h2arr, h2obj⟩ := h2
+      refine ⟨mergeScalar_sound h1s h2s, ?_, ?_, ?_, ?_⟩
       · intro q hq
-        rcases List.mem_cons.mp hq with rfl | hq'
-        · exact ⟨hq0d, hxq0, hq0y⟩
-        · obtain ⟨hd, h1, h2⟩ := hmem q hq'
-          exact ⟨hd, by grind, h2⟩
-  obtain ⟨qs, hlen, hnd, hmem⟩ := hbuild (es.length + 1) a b hab
-  let enumNums : List Rat := es.filterMap fun p =>
-    match p with | .num q => some q | _ => none
-  have helen : enumNums.length ≤ es.length := by
-    suffices ∀ xs : List Prim,
-        (xs.filterMap fun p => match p with | .num q => some q | _ => none).length ≤ xs.length from
-      this es
+        cases m1 with
+        | some x => exact h1m q hq
+        | none => exact h2m q hq
+      · intro es hes
+        cases e1 with
+        | some x => exact h1e es hes
+        | none => exact h2e es hes
+      · intro xs hxs
+        obtain ⟨h1p, h1i, h1u, h1c⟩ := h1arr xs hxs
+        obtain ⟨h2p, h2i, h2u, h2c⟩ := h2arr xs hxs
+        refine ⟨?_, ?_, ?_, ?_⟩
+        · intro idx s hs x hx
+          simp only [mergePrefix, List.getElem?_map] at hs
+          by_cases hlt : idx < max p1.length p2.length
+          · rw [List.getElem?_range hlt] at hs
+            simp only [Option.map_some, Option.some.injEq] at hs
+            subst hs
+            have hs1 : ∀ t, (p1[idx]?.orElse fun () => i1) = some t → Accepts t x := by
+              intro t ht
+              cases hp1 : p1[idx]? with
+              | some t1 =>
+                simp [hp1, Option.orElse] at ht; subst ht; exact h1p idx t1 hp1 x hx
+              | none =>
+                simp [hp1, Option.orElse] at ht
+                have hge : p1.length ≤ idx := by
+                  cases Nat.lt_or_ge idx p1.length with
+                  | inr hge => exact hge
+                  | inl hlt => rw [List.getElem?_eq_getElem hlt] at hp1; cases hp1
+                exact h1i t ht idx x hge hx
+            have hs2 : ∀ t, (p2[idx]?.orElse fun () => i2) = some t → Accepts t x := by
+              intro t ht
+              cases hp2 : p2[idx]? with
+              | some t2 =>
+                simp [hp2, Option.orElse] at ht; subst ht; exact h2p idx t2 hp2 x hx
+              | none =>
+                simp [hp2, Option.orElse] at ht
+                have hge : p2.length ≤ idx := by
+                  cases Nat.lt_or_ge idx p2.length with
+                  | inr hge => exact hge
+                  | inl hlt => rw [List.getElem?_eq_getElem hlt] at hp2; cases hp2
+                exact h2i t ht idx x hge hx
+            cases ha : andOptSchema (p1[idx]?.orElse fun () => i1) (p2[idx]?.orElse fun () => i2) with
+            | none =>
+              exact accepts_top x
+            | some t =>
+              simp only [Option.getD_some]
+              exact andOptSchema_sound hs1 hs2 t ha
+          · rw [List.getElem?_eq_none (by simp; omega)] at hs; simp at hs
+        · intro s hs idx x hge hx
+          have hge1 : p1.length ≤ idx := by
+            simp only [mergePrefix, List.length_map, List.length_range] at hge; omega
+          have hge2 : p2.length ≤ idx := by
+            simp only [mergePrefix, List.length_map, List.length_range] at hge; omega
+          exact andOptSchema_sound (fun t ht => h1i t ht idx x hge1 hx)
+            (fun t ht => h2i t ht idx x hge2 hx) s hs
+        · intro hu
+          simp only [Bool.or_eq_true] at hu
+          rcases hu with h | h
+          · exact h1u h
+          · exact h2u h
+        · intro cs lo hi hc
+          cases c1 with
+          | some _ => exact h1c cs lo hi hc
+          | none => exact h2c cs lo hi hc
+      · intro kvs hkvs
+        obtain ⟨h1r, h1p, h1a, h1len, h1pn, h1dr, h1ds⟩ := h1obj kvs hkvs
+        obtain ⟨h2r, h2p, h2a, h2len, h2pn, h2dr, h2ds⟩ := h2obj kvs hkvs
+        refine ⟨?_, ?_, ?_, meetLen_sound h1len h2len, ?_, ?_, ?_⟩
+        · intro k hk
+          rw [List.mem_eraseDups] at hk
+          rcases List.mem_append.1 hk with h | h
+          · exact h1r k h
+          · exact h2r k h
+        · intro k x hkx s hs
+          simp only [mergeProps, lookup_map_pair] at hs
+          split at hs
+          · simp only [Option.some.injEq] at hs
+            subst hs
+            have hs1 : ∀ t, ((pr1.lookup k).orElse fun () => a1) = some t → Accepts t x := by
+              intro t ht
+              cases hp1 : pr1.lookup k with
+              | some t1 => simp [hp1, Option.orElse] at ht; subst ht; exact h1p k x hkx t1 hp1
+              | none => simp [hp1, Option.orElse] at ht; exact h1a k x hkx hp1 t ht
+            have hs2 : ∀ t, ((pr2.lookup k).orElse fun () => a2) = some t → Accepts t x := by
+              intro t ht
+              cases hp2 : pr2.lookup k with
+              | some t2 => simp [hp2, Option.orElse] at ht; subst ht; exact h2p k x hkx t2 hp2
+              | none => simp [hp2, Option.orElse] at ht; exact h2a k x hkx hp2 t ht
+            cases ha : andOptSchema ((pr1.lookup k).orElse fun () => a1) ((pr2.lookup k).orElse fun () => a2) with
+            | none =>
+              exact accepts_top x
+            | some t =>
+              simp only [Option.getD_some]
+              exact andOptSchema_sound hs1 hs2 t ha
+          · simp at hs
+        · intro k x hkx hnone s hs
+          simp only [mergeProps, lookup_map_pair] at hnone
+          split at hnone
+          · simp at hnone
+          · rename_i hnc
+            have hnotmem : k ∉ (pr1.map Prod.fst ++ pr2.map Prod.fst) := by
+              intro hm
+              apply hnc
+              simp [List.mem_eraseDups, hm]
+            have hnp1 : pr1.lookup k = none := by
+              cases h : pr1.lookup k with
+              | none => rfl
+              | some _ =>
+                have : (pr1.lookup k).isSome := by simp [h]
+                rw [lookup_isSome_iff_mem_map_fst] at this
+                exact False.elim (hnotmem (List.mem_append_left _ this))
+            have hnp2 : pr2.lookup k = none := by
+              cases h : pr2.lookup k with
+              | none => rfl
+              | some _ =>
+                have : (pr2.lookup k).isSome := by simp [h]
+                rw [lookup_isSome_iff_mem_map_fst] at this
+                exact False.elim (hnotmem (List.mem_append_right _ this))
+            exact andOptSchema_sound (h1a k x hkx hnp1) (h2a k x hkx hnp2) s hs
+        · intro ps hps k x hkx
+          exact andOptSchema_sound (fun t ht => h1pn t ht k x hkx)
+            (fun t ht => h2pn t ht k x hkx) ps hps
+        · intro k rs hmem hpres r hr
+          rcases List.mem_append.1 hmem with h | h
+          · exact h1dr k rs h hpres r hr
+          · exact h2dr k rs h hpres r hr
+        · intro k ds hmem hpres
+          rcases List.mem_append.1 hmem with h | h
+          · exact h1ds k ds h hpres
+          · exact h2ds k ds h hpres
+
+theorem mergeAtomList_sound {xs : List Schema} {m : Schema} {v : JVal}
+    (hm : mergeAtomList xs = some m) (h : ∀ s ∈ xs, Accepts s v) : Accepts m v := by
+  induction xs generalizing m with
+  | nil => simp [mergeAtomList] at hm
+  | cons s rest ih =>
+    cases rest with
+    | nil =>
+      simp only [mergeAtomList] at hm
+      cases s <;> simp at hm
+      subst hm
+      exact h _ (List.mem_cons_self ..)
+    | cons s2 rest2 =>
+      simp only [mergeAtomList] at hm
+      cases hrec : mergeAtomList (s2 :: rest2) with
+      | none =>
+        rw [hrec] at hm
+        cases s <;> simp at hm
+        subst hm
+        exact h _ (List.mem_cons_self ..)
+      | some acc =>
+        rw [hrec] at hm
+        have hacc : Accepts acc v := ih hrec (fun t ht => h t (List.mem_cons_of_mem _ ht))
+        dsimp only at hm
+        cases htwo : mergeTwoAtoms s acc with
+        | some m' =>
+          rw [htwo] at hm; cases hm
+          exact mergeTwoAtoms_sound htwo (h s (List.mem_cons_self ..)) hacc
+        | none =>
+          rw [htwo] at hm; cases hm
+          exact hacc
+
+/-! ## `multipleOf` subsumption -/
+
+/-- Sound subsumption check for `multipleOf`. -/
+def multipleOfSub (aBase : Scalar) (ma mb : Option Rat) : Bool :=
+  match mb with
+  | none => true
+  | some b =>
+    if !aBase.types.int && !aBase.types.frac then true
+    else if decide (0 < b) then
+      match ma with
+      | some a => decide ((a / b).den = 1)
+      | none => !aBase.types.frac && decide (((1 : Rat) / b).den = 1)
+    else false
+
+theorem multipleOfSub_sound {aBase : Scalar} {ma mb : Option Rat} {q : Rat}
+    (h : multipleOfSub aBase ma mb = true)
+    (ha : ScalarAccepts aBase (.num q)) (hma : MultipleOfOk ma q) :
+    MultipleOfOk mb q := by
+  cases mb with
+  | none => trivial
+  | some b =>
+    simp only [multipleOfSub] at h
+    split at h
+    · rename_i hno
+      simp only [Bool.and_eq_true, Bool.not_eq_true'] at hno
+      have hk := ha.1
+      simp only [JVal.kind] at hk
+      split at hk <;> simp [Kinds.allows, hno.1, hno.2] at hk
+    · split at h
+      · rename_i hb
+        have hbpos : 0 < b := of_decide_eq_true hb
+        have hb0 : b ≠ 0 := by grind
+        cases ma with
+        | some a =>
+          simp only [decide_eq_true_eq] at h
+          obtain ⟨_, k, hq⟩ := hma
+          refine ⟨hbpos, k * (a / b).num, ?_⟩
+          have hab : a / b = ((a / b).num : Rat) := rat_eq_intCast_of_den_eq_one h
+          have haeq : a = ((a / b).num : Rat) * b := by
+            rw [← hab, Rat.div_mul_cancel hb0]
+          rw [Rat.intCast_mul, Rat.mul_assoc, ← haeq, ← hq]
+        | none =>
+          simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h
+          have hqden : q.den = 1 := by
+            have hk := ha.1
+            simp only [JVal.kind] at hk
+            split at hk
+            · assumption
+            · simp [Kinds.allows, h.1] at hk
+          have hqint : q = (q.num : Rat) := rat_eq_intCast_of_den_eq_one hqden
+          have h1b : (1 : Rat) / b = (((1 : Rat) / b).num : Rat) := rat_eq_intCast_of_den_eq_one h.2
+          have h1eq : (1 : Rat) = (((1 : Rat) / b).num : Rat) * b := by
+            rw [← h1b, Rat.div_mul_cancel hb0]
+          refine ⟨hbpos, q.num * ((1 : Rat) / b).num, ?_⟩
+          rw [Rat.intCast_mul, Rat.mul_assoc, ← h1eq, Rat.mul_one, ← hqint]
+      · simp at h
+
+/-! ## CountSat monotonicity (for `contains` subsumption) -/
+
+theorem countSat_mono {α : Type} {P Q : α → Prop} {xs : List α} {n m : Nat}
+    (himp : ∀ x ∈ xs, P x → Q x) (hp : CountSat P xs n) (hq : CountSat Q xs m) : n ≤ m := by
+  induction xs generalizing n m with
+  | nil => cases hp; cases hq; omega
+  | cons x rest ih =>
+    have hx := himp x (List.mem_cons_self ..)
+    have hr : ∀ y ∈ rest, P y → Q y := fun y hy => himp y (List.mem_cons_of_mem _ hy)
+    cases hp with
+    | cons_yes hpx hpr =>
+      cases hq with
+      | cons_yes _ hqr => have := ih hr hpr hqr; omega
+      | cons_no hnqx _ => exact False.elim (hnqx (hx hpx))
+    | cons_no _ hpr =>
+      cases hq with
+      | cons_yes _ hqr => have := ih hr hpr hqr; omega
+      | cons_no _ hqr => exact ih hr hpr hqr
+
+/-! ## `jsonEq` transitivity (for `enumAny` subsumption) -/
+
+mutual
+  theorem jsonEq_trans (a b c : JVal) (h1 : a.jsonEq b) (h2 : b.jsonEq c) : a.jsonEq c := by
+    cases a <;> cases b <;> cases c <;> simp [JVal.jsonEq] at h1 h2 ⊢
+    · exact h1.trans h2
+    · exact h1.trans h2
+    · exact h1.trans h2
+    · exact jsonEqList_trans _ _ _ h1 h2
+    · exact ⟨jsonEqObjSub_trans _ _ _ h1.1 h2.1, jsonEqObjSub_trans _ _ _ h2.2 h1.2⟩
+  termination_by sizeOf a + sizeOf b + sizeOf c
+
+  theorem jsonEqList_trans (xs ys zs : List JVal)
+      (h1 : JVal.jsonEqList xs ys) (h2 : JVal.jsonEqList ys zs) : JVal.jsonEqList xs zs := by
+    cases xs <;> cases ys <;> cases zs <;> simp [JVal.jsonEqList] at h1 h2 ⊢
+    exact ⟨jsonEq_trans _ _ _ h1.1 h2.1, jsonEqList_trans _ _ _ h1.2 h2.2⟩
+  termination_by sizeOf xs + sizeOf ys + sizeOf zs
+
+  theorem jsonEqObjHas_trans (k : String) (x : JVal) (b c : List (String × JVal))
+      (h1 : JVal.jsonEqObjHas k x b) (h2 : JVal.jsonEqObjSub b c) : JVal.jsonEqObjHas k x c := by
+    cases b with
+    | nil => simp [JVal.jsonEqObjHas] at h1
+    | cons p rest =>
+      cases p with
+      | mk k' y =>
+        simp only [JVal.jsonEqObjHas, JVal.jsonEqObjSub] at h1 h2
+        rcases h1 with ⟨hk, hxy⟩ | hrest
+        · subst hk; exact jsonEqObjHas_lift k x y c hxy h2.1
+        · exact jsonEqObjHas_trans k x rest c hrest h2.2
+  termination_by sizeOf x + sizeOf b + sizeOf c
+
+  theorem jsonEqObjHas_lift (k : String) (x y : JVal) (c : List (String × JVal))
+      (hxy : x.jsonEq y) (h : JVal.jsonEqObjHas k y c) : JVal.jsonEqObjHas k x c := by
+    cases c with
+    | nil => simp [JVal.jsonEqObjHas] at h
+    | cons p rest =>
+      cases p with
+      | mk k' z =>
+        simp only [JVal.jsonEqObjHas] at h ⊢
+        rcases h with ⟨hk, hyz⟩ | hrest
+        · exact Or.inl ⟨hk, jsonEq_trans x y z hxy hyz⟩
+        · exact Or.inr (jsonEqObjHas_lift k x y rest hxy hrest)
+  termination_by sizeOf x + sizeOf y + sizeOf c
+
+  theorem jsonEqObjSub_trans (a b c : List (String × JVal))
+      (h1 : JVal.jsonEqObjSub a b) (h2 : JVal.jsonEqObjSub b c) : JVal.jsonEqObjSub a c := by
+    cases a with
+    | nil => simp [JVal.jsonEqObjSub]
+    | cons p rest =>
+      cases p with
+      | mk k x =>
+        simp only [JVal.jsonEqObjSub] at h1 ⊢
+        exact ⟨jsonEqObjHas_trans k x b c h1.1 h2, jsonEqObjSub_trans rest b c h1.2 h2⟩
+  termination_by sizeOf a + sizeOf b + sizeOf c
+end
+
+/-! ## Helper accessors for atomic schemas -/
+
+/-- Effective schema for array index `i` in an atomic schema. -/
+def atomElemSchema (pref : List Schema) (items : Option Schema) (i : Nat) : Schema :=
+  (pref[i]?.orElse fun () => items).getD Schema.top
+
+/-- Effective schema for object property `k` in an atomic schema. -/
+def atomPropSchema (props : List (String × Schema)) (add : Option Schema) (k : String) : Schema :=
+  ((props.lookup k).orElse fun () => add).getD Schema.top
+
+/-- Computable node count of a `Schema`, used as recursion fuel for `subsumes`. -/
+def Schema.nodeCount : Schema → Nat
+  | .atom _ _ _ pref items _ cont props _ add _ _ pnames _ depSch =>
+    1 + listCount pref + optCount items +
+    (match cont with | none => 0 | some (s, _, _) => s.nodeCount) +
+    pairCount props + optCount add + optCount pnames + pairCount depSch
+  | .allOf xs | .anyOf xs | .oneOf xs => 1 + listCount xs
+  | .not s => 1 + s.nodeCount
+  | .cond ifS thenS elseS => 1 + ifS.nodeCount + optCount thenS + optCount elseS
+where
+  listCount : List Schema → Nat
+    | [] => 0
+    | s :: rest => s.nodeCount + listCount rest
+  pairCount : List (String × Schema) → Nat
+    | [] => 0
+    | (_, s) :: rest => s.nodeCount + pairCount rest
+  optCount : Option Schema → Nat
+    | none => 0
+    | some s => s.nodeCount
+
+/-! ## Mutually recursive `schemaEmpty`, `disjoint`, and `subsumes` (fuel-bounded) -/
+
+mutual
+  /-- Sound emptiness check: if `schemaEmptyF fuel s = true`, then `s` accepts no value. -/
+  def schemaEmptyF : Nat → Schema → Bool
+    | 0, _ => false
+    | fuel + 1, .atom base mult enumAny _ _ _ _ props req add minP maxP _ _ _ =>
+      scalarEmpty base ||
+      (match enumAny with | some [] => true | _ => false) ||
+      (match mult with | some m => decide (m ≤ 0) && !base.types.null && !base.types.bool && !base.types.str && !base.types.arr && !base.types.obj | none => false) ||
+      (let noNonObj := scalarEmpty base.withoutObj
+       let objImp :=
+         !base.types.obj ||
+         base.enum.isSome ||
+         lenEmpty minP maxP ||
+         (match maxP with | some m => decide (m < req.eraseDups.length) | none => false) ||
+         req.any (fun k => schemaEmptyF fuel (atomPropSchema props add k))
+       noNonObj && objImp)
+    | fuel + 1, .allOf xs =>
+      xs.any (schemaEmptyF fuel) ||
+      (match mergeAtomList xs with | some m => schemaEmptyF fuel m | none => false)
+    | fuel + 1, .anyOf xs => xs.all (schemaEmptyF fuel)
+    | fuel + 1, .oneOf xs => xs.all (schemaEmptyF fuel)
+    | fuel + 1, .not s => subsumesF fuel Schema.top s
+    | fuel + 1, .cond ifS thenS elseS =>
+      (match thenS with | some t => schemaEmptyF fuel t | none => schemaEmptyF fuel ifS) &&
+      (match elseS with | some e => schemaEmptyF fuel e | none => subsumesF fuel Schema.top ifS)
+
+  /-- Sound disjointness check: if `disjointF fuel a b = true`, then no value is accepted by both. -/
+  def disjointF : Nat → Schema → Schema → Bool
+    | 0, _, _ => false
+    | fuel + 1, a, b =>
+      schemaEmptyF fuel a || schemaEmptyF fuel b ||
+      match a, b with
+      | .not a', b' => subsumesF fuel b' a'
+      | a', .not b' => subsumesF fuel a' b'
+      | .allOf xs, b' => xs.any (fun x => disjointF fuel x b')
+      | a', .allOf ys => ys.any (fun y => disjointF fuel a' y)
+      | .anyOf xs, b' => xs.all (fun x => disjointF fuel x b')
+      | a', .anyOf ys => ys.all (fun y => disjointF fuel a' y)
+      | .oneOf xs, b' => xs.all (fun x => disjointF fuel x b')
+      | a', .oneOf ys => ys.all (fun y => disjointF fuel a' y)
+      | .atom b1 _ _ _ _ _ _ pr1 r1 a1 _ _ _ _ _, .atom b2 _ _ _ _ _ _ pr2 r2 a2 _ _ _ _ _ =>
+        scalarEmpty (mergeScalar b1 b2) ||
+        ((let nonObjEmpty := scalarEmpty (mergeScalar b1 b2).withoutObj
+          let commonReq := (r1 ++ r2).eraseDups
+          nonObjEmpty && commonReq.any (fun k =>
+            disjointF fuel (atomPropSchema pr1 a1 k) (atomPropSchema pr2 a2 k))))
+      | _, _ => false
+
+  /-- Sound subsumption check: if `subsumesF fuel a b = true`, then `Compatible a b`. -/
+  def subsumesF : Nat → Schema → Schema → Bool
+    | 0, _, _ => false
+    | fuel + 1, a, b =>
+      if schemaEmptyF fuel a then true
+      else match a, b with
+      | _, .allOf ys => ys.all (fun y => subsumesF fuel a y)
+      | .anyOf xs, _ => xs.all (fun x => subsumesF fuel x b)
+      | .oneOf xs, _ => xs.all (fun x => subsumesF fuel x b)
+      | .allOf xs, _ =>
+        xs.any (fun x => subsumesF fuel x b) ||
+        (match mergeAtomList xs with | some m => subsumesF fuel m b | none => false)
+      | _, .anyOf ys => ys.any (fun y => subsumesF fuel a y)
+      | _, .oneOf ys =>
+        match ys with
+        | [y] => subsumesF fuel a y
+        | _ =>
+          ys.zipIdx.any fun (yi, i) =>
+            subsumesF fuel a yi &&
+            ys.zipIdx.all fun (yj, j) => i == j || disjointF fuel a yj
+      | .not a', .not b' => subsumesF fuel b' a'
+      | _, .not b' => disjointF fuel a b'
+      | .not (.not a'), _ => subsumesF fuel a' b
+      | .cond ifA thenA elseA, .cond ifB thenB elseB =>
+        (subsumesF fuel ifA ifB && subsumesF fuel ifB ifA &&
+          (match thenB with
+           | none => true
+           | some tb =>
+             match thenA with
+             | some ta => subsumesF fuel ta tb || subsumesF fuel (.allOf [ifA, ta]) tb
+             | none => subsumesF fuel ifA tb) &&
+          (match elseB with
+           | none => true
+           | some eb =>
+             match elseA with
+             | some ea => subsumesF fuel ea eb
+             | none => subsumesF fuel (.not ifA) eb)) ||
+        ((match thenA with | some t => subsumesF fuel t b | none => subsumesF fuel ifA b) &&
+         (match elseA with | some e => subsumesF fuel e b | none => subsumesF fuel (.not ifA) b))
+      | .cond ifA thenA elseA, _ =>
+        (match thenA with | some t => subsumesF fuel t b | none => subsumesF fuel ifA b) &&
+        (match elseA with | some e => subsumesF fuel e b | none => subsumesF fuel (.not ifA) b)
+      | _, .cond ifB thenB elseB =>
+        (match thenB with | none => true | some t => disjointF fuel a ifB || subsumesF fuel a t) &&
+        (match elseB with | none => true | some e => subsumesF fuel a ifB || subsumesF fuel a e)
+      | .atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1,
+        .atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
+        let objImp1 :=
+          !b1.types.obj || b1.enum.isSome || lenEmpty min1 max1 ||
+          (max1.elim false fun m => decide (m < r1.eraseDups.length)) ||
+          r1.any (fun k => schemaEmptyF fuel (atomPropSchema pr1 a1 k))
+        let scalarOk :=
+          if objImp1 then scalarSub b1.withoutObj b2
+          else scalarSub b1 b2
+        let multOk := multipleOfSub b1 m1 m2
+        let enumAnyOk :=
+          match e2 with
+          | none => true
+          | some es2 =>
+            match e1 with
+            | none => false
+            | some es1 => es1.all (fun x => es2.any (fun y => x.jsonEqB y))
+        let arrEmpty1 := !b1.types.arr || b1.enum.isSome || lenEmpty b1.minItems b1.maxItems
+        let arrOk :=
+          if arrEmpty1 then true
+          else
+            let maxPref := max p1.length p2.length
+            let prefOk := (List.range maxPref).all fun idx =>
+              subsumesF fuel (atomElemSchema p1 i1 idx) (atomElemSchema p2 i2 idx)
+            let itemsOk :=
+              match i2 with
+              | none => true
+              | some s2 => subsumesF fuel (i1.getD Schema.top) s2
+            let uniqOk :=
+              !u2 || u1 || (match b1.maxItems with | some m => decide (m ≤ 1) | none => false)
+            let contOk :=
+              match c2 with
+              | none => true
+              | some (bc, blo, bhi) =>
+                match c1 with
+                | none => decide (blo = 0) && bhi.isNone
+                | some (ac, alo, ahi) =>
+                  if bhi.isNone then decide (blo ≤ alo) && subsumesF fuel ac bc
+                  else subsumesF fuel ac bc && subsumesF fuel bc ac &&
+                    decide (blo ≤ alo) && lenHiSub ahi bhi
+            prefOk && itemsOk && uniqOk && contOk
+        let objOk :=
+          if objImp1 then true
+          else
+            let reqOk := r2.all (fun k => r1.contains k)
+            let keys := (pr1.map Prod.fst ++ pr2.map Prod.fst).eraseDups
+            let propsOk := keys.all fun k =>
+              subsumesF fuel (atomPropSchema pr1 a1 k) (atomPropSchema pr2 a2 k)
+            let addOk :=
+              match a2 with
+              | none => true
+              | some s2 => subsumesF fuel (a1.getD Schema.top) s2
+            let minEff := max (min1.getD 0) r1.eraseDups.length
+            let minPOk := match min2 with | none => true | some m => decide (m ≤ minEff)
+            let maxPOk := lenHiSub max1 max2
+            let pnamesOk :=
+              match pn2 with
+              | none => true
+              | some bp =>
+                match pn1 with
+                | some ap => subsumesF fuel ap bp
+                | none =>
+                  subsumesF fuel (Schema.mkAtom { types := { Kinds.none with str := true } }) bp
+            let depReqOk := dr2.all fun (k, brs) =>
+              brs.all (fun r => r1.contains r) ||
+              dr1.any (fun (k', ars) => k' == k && brs.all (fun r => ars.contains r))
+            let depSchOk := ds2.all fun (k, bds) =>
+              subsumesF fuel a bds ||
+              ds1.any (fun (k', ads) => k' == k && subsumesF fuel ads bds)
+            reqOk && propsOk && addOk && minPOk && maxPOk && pnamesOk && depReqOk && depSchOk
+        scalarOk && multOk && enumAnyOk && arrOk && objOk
+      | _, _ => false
+end
+
+/-- Top-level recursive subsumption check. -/
+def subsumes (a b : Schema) : Bool :=
+  subsumesF (a.nodeCount + b.nodeCount + 32) a b
+
+/-! ## Soundness proofs -/
+
+theorem scalarAccepts_withoutObj {s : Scalar} {v : JVal}
+    (h : ScalarAccepts s v) (hne : ∀ kvs, v ≠ .obj kvs) : ScalarAccepts s.withoutObj v := by
+  refine ⟨?_, h.2.1, h.2.2.1, h.2.2.2.1, h.2.2.2.2⟩
+  have hk := h.1
+  cases v with
+  | obj kvs => exact False.elim (hne kvs rfl)
+  | num q =>
+    by_cases hq : q.den = 1 <;> simpa [Scalar.withoutObj, JVal.kind, Kinds.allows, hq] using hk
+  | _ => simpa [Scalar.withoutObj, JVal.kind, Kinds.allows] using hk
+
+theorem nodup_reverse_list {α : Type} : ∀ {l : List α}, l.Nodup → l.reverse.Nodup
+  | [], _ => List.nodup_nil
+  | x :: xs, h => by
+    obtain ⟨hx, hxs⟩ := List.nodup_cons.1 h
+    rw [List.reverse_cons]
+    have hrev := nodup_reverse_list hxs
+    rw [List.nodup_append]
+    refine ⟨hrev, (List.nodup_cons.2 ⟨by simp, List.nodup_nil⟩), fun a ha b hb => ?_⟩
+    simp only [List.mem_singleton] at hb
+    subst hb
+    intro heq; subst heq
+    exact hx (List.mem_reverse.1 ha)
+
+theorem nodup_eraseDups_list {α : Type} [BEq α] [LawfulBEq α] (l : List α) : l.eraseDups.Nodup := by
+  have h : ∀ (xs seen : List α), seen.Nodup → (List.eraseDupsBy.loop (· == ·) xs seen).Nodup := by
     intro xs
     induction xs with
-    | nil => simp
-    | cons p t ih =>
-      cases p <;> simp only [List.filterMap_cons, List.length_cons]
-      · exact Nat.le_succ_of_le ih
-      · exact Nat.le_succ_of_le ih
-      · exact Nat.succ_le_succ ih
-      · exact Nat.le_succ_of_le ih
-  have hex : ∃ q ∈ qs, q ∉ enumNums := by
-    apply Classical.byContradiction
-    intro hall
-    simp only [not_exists, not_and, Classical.not_not] at hall
-    have := nodup_length_le_of_subset qs enumNums hnd hall
-    omega
-  obtain ⟨q, hq, hnot⟩ := hex
-  obtain ⟨hd, haq, hqb⟩ := hmem q hq
-  obtain ⟨hl, hu⟩ := hin q haq hqb
-  refine ⟨q, hd, hl, hu, ?_⟩
-  intro p hp heq
-  apply hnot
-  dsimp [enumNums]
-  rw [List.mem_filterMap]
-  refine ⟨p, hp, ?_⟩
-  cases p <;> simp [Prim.toJVal] at heq ⊢
-  exact heq
+    | nil => intro seen hs; simpa [List.eraseDupsBy.loop] using nodup_reverse_list hs
+    | cons x rest ih =>
+      intro seen hs
+      simp only [List.eraseDupsBy.loop]
+      split
+      · exact ih seen hs
+      · rename_i hnot
+        have hxnot : x ∉ seen := by
+          intro hm
+          have ht : seen.any (fun x2 => x == x2) = true :=
+            List.any_eq_true.2 ⟨x, hm, beq_self_eq_true x⟩
+          rw [hnot] at ht; cases ht
+        exact ih (x :: seen) (List.nodup_cons.2 ⟨hxnot, hs⟩)
+  exact h l [] List.nodup_nil
 
-/-- Completeness of `scalarSub` on the decidable fragment (when `b.enum` is `none`, or when
-`a` does not accept non-empty strings). -/
-theorem scalarSub_complete {a b : Scalar}
-    (h : ∀ v, ScalarAccepts a v → ScalarAccepts b v)
-    (hstrEnum : a.enum = none → a.types.str = true → lenEmpty a.minLength a.maxLength = false →
-      a.maxLength ≠ some 0 → b.enum = none) :
-    scalarSub a b = true := by
-  unfold scalarSub
-  cases hae : a.enum with
-  | some es =>
-    rw [List.all_eq_true]
-    intro p _
-    rw [Bool.or_eq_true, Bool.not_eq_true', ← Bool.not_eq_true, scalarB_iff, scalarB_iff]
-    by_cases hv : ScalarAccepts a p.toJVal
-    · exact Or.inr (h p.toJVal hv)
-    · exact Or.inl hv
-  | none =>
-    simp only [Bool.and_eq_true]
-    refine ⟨⟨⟨⟨⟨⟨?_, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩, ?_⟩
-    · -- null
-      rw [Bool.or_eq_true, Bool.not_eq_true']
-      cases hn : a.types.null
-      · left; rfl
-      · right
-        rw [scalarB_iff]
-        exact h .null ⟨by simp [JVal.kind, Kinds.allows, hn], by simp, by simp, by simp,
-          by simp [hae]⟩
-    · -- bool
-      rw [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true]
-      cases hb : a.types.bool
-      · left; rfl
-      · right
-        rw [scalarB_iff, scalarB_iff]
-        exact ⟨h (.bool true) ⟨by simp [JVal.kind, Kinds.allows, hb], by simp, by simp, by simp,
-            by simp [hae]⟩,
-          h (.bool false) ⟨by simp [JVal.kind, Kinds.allows, hb], by simp, by simp, by simp,
-            by simp [hae]⟩⟩
-    · -- int
-      unfold intKindSub
-      cases hi : a.types.int
-      · simp
-      · cases hemp : intEmpty a.lower a.upper
-        · simp only [Bool.not_true, Bool.false_or]
-          have hex : ∃ z : Int, LowerOk a.lower (z : Rat) ∧ UpperOk a.upper (z : Rat) := by
-            apply Classical.byContradiction
-            intro hne
-            have := (intEmpty_iff a.lower a.upper).mpr hne
-            simp [hemp] at this
-          obtain ⟨z0, hz0l, hz0u⟩ := hex
-          have hz0a : ScalarAccepts a (.num (z0 : Rat)) :=
-            ⟨by simp [JVal.kind, Kinds.allows, hi], by intro _ h'; cases h'; exact ⟨hz0l, hz0u⟩,
-             by simp, by simp, by simp [hae]⟩
-          have hz0b := h (.num (z0 : Rat)) hz0a
-          cases hbe : b.enum with
-          | none =>
-            simp only [Bool.and_eq_true]
-            refine ⟨⟨by simpa [JVal.kind, Kinds.allows] using hz0b.1, ?_⟩, ?_⟩
-            · cases hbl : intLo b.lower with
-              | none => simp [intLoSub]
-              | some bl =>
-                cases hal : intLo a.lower with
-                | none =>
-                  exfalso
-                  let z1 : Int := min (bl - 1) z0
-                  have hz1l : LowerOk a.lower (z1 : Rat) := (intLo_iff a.lower z1).mpr (by simp [hal])
-                  have hz1u : UpperOk a.upper (z1 : Rat) := by
-                    rw [intHi_iff]
-                    intro ah hah
-                    have := (intHi_iff a.upper z0).mp hz0u ah hah
-                    omega
-                  have hz1b := h (.num (z1 : Rat)) ⟨by simp [JVal.kind, Kinds.allows, hi],
-                    by intro _ h'; cases h'; exact ⟨hz1l, hz1u⟩, by simp, by simp, by simp [hae]⟩
-                  have := (intLo_iff b.lower z1).mp (hz1b.2.1 (z1 : Rat) rfl).1 bl hbl
-                  omega
-                | some al =>
-                  simp only [intLoSub, decide_eq_true_eq]
-                  have hal_ok : LowerOk a.lower (al : Rat) :=
-                    (intLo_iff a.lower al).mpr (by intro l' hl'; rw [hal] at hl'; cases hl'; omega)
-                  have hau_ok : UpperOk a.upper (al : Rat) := by
-                    rw [intHi_iff]
-                    intro ah hah
-                    have := (intLo_iff a.lower z0).mp hz0l al hal
-                    have := (intHi_iff a.upper z0).mp hz0u ah hah
-                    omega
-                  have halb := h (.num (al : Rat)) ⟨by simp [JVal.kind, Kinds.allows, hi],
-                    by intro _ h'; cases h'; exact ⟨hal_ok, hau_ok⟩, by simp, by simp, by simp [hae]⟩
-                  exact (intLo_iff b.lower al).mp (halb.2.1 (al : Rat) rfl).1 bl hbl
-            · cases hbh : intHi b.upper with
-              | none => simp [intHiSub]
-              | some bh =>
-                cases hah : intHi a.upper with
-                | none =>
-                  exfalso
-                  let z1 : Int := max (bh + 1) z0
-                  have hz1l : LowerOk a.lower (z1 : Rat) := by
-                    rw [intLo_iff]
-                    intro al hal
-                    have := (intLo_iff a.lower z0).mp hz0l al hal
-                    omega
-                  have hz1u : UpperOk a.upper (z1 : Rat) := (intHi_iff a.upper z1).mpr (by simp [hah])
-                  have hz1b := h (.num (z1 : Rat)) ⟨by simp [JVal.kind, Kinds.allows, hi],
-                    by intro _ h'; cases h'; exact ⟨hz1l, hz1u⟩, by simp, by simp, by simp [hae]⟩
-                  have := (intHi_iff b.upper z1).mp (hz1b.2.1 (z1 : Rat) rfl).2 bh hbh
-                  omega
-                | some ah =>
-                  simp only [intHiSub, decide_eq_true_eq]
-                  have hal_ok : LowerOk a.lower (ah : Rat) := by
-                    rw [intLo_iff]
-                    intro al hal
-                    have := (intLo_iff a.lower z0).mp hz0l al hal
-                    have := (intHi_iff a.upper z0).mp hz0u ah hah
-                    omega
-                  have hau_ok : UpperOk a.upper (ah : Rat) :=
-                    (intHi_iff a.upper ah).mpr (by intro h' hh'; rw [hah] at hh'; cases hh'; omega)
-                  have hahb := h (.num (ah : Rat)) ⟨by simp [JVal.kind, Kinds.allows, hi],
-                    by intro _ h'; cases h'; exact ⟨hal_ok, hau_ok⟩, by simp, by simp, by simp [hae]⟩
-                  exact (intHi_iff b.upper ah).mp (hahb.2.1 (ah : Rat) rfl).2 bh hbh
+theorem required_le_eraseDups_keys {req : List String} {kvs : List (String × JVal)}
+    (h : ∀ k ∈ req, ∃ x, (k, x) ∈ kvs) :
+    req.eraseDups.length ≤ (kvs.map Prod.fst).eraseDups.length := by
+  apply nodup_length_le_of_subset _ _ (nodup_eraseDups_list req)
+  intro k hk
+  rw [List.mem_eraseDups] at hk ⊢
+  obtain ⟨x, hx⟩ := h k hk
+  exact List.mem_map.2 ⟨(k, x), hx, rfl⟩
+
+theorem allUniqueJson_of_length_le_one : ∀ {xs : List JVal}, xs.length ≤ 1 → AllUniqueJson xs
+  | [], _ => trivial
+  | [_], _ => ⟨by simp, trivial⟩
+  | _ :: _ :: _, h => by simp at h
+
+theorem countSat_congr_iff {α : Type} {P Q : α → Prop} {xs : List α} {n : Nat}
+    (h : ∀ x ∈ xs, P x ↔ Q x) (hc : CountSat P xs n) : CountSat Q xs n :=
+  (countSat_iff_congr h).1 hc
+
+theorem countSat_unique {α : Type} {P : α → Prop} {xs : List α} {n m : Nat}
+    (h1 : CountSat P xs n) (h2 : CountSat P xs m) : n = m := by
+  induction xs generalizing n m with
+  | nil => cases h1; cases h2; rfl
+  | cons x rest ih =>
+    cases h1 with
+    | cons_yes hp hr1 =>
+      cases h2 with
+      | cons_yes _ hr2 => exact congrArg Nat.succ (ih hr1 hr2)
+      | cons_no hnp _ => exact False.elim (hnp hp)
+    | cons_no hnp hr1 =>
+      cases h2 with
+      | cons_yes hp _ => exact False.elim (hnp hp)
+      | cons_no _ hr2 => exact ih hr1 hr2
+
+theorem countSat_exists_of_dec {α : Type} (P : α → Prop) [DecidablePred P] (xs : List α) :
+    ∃ n, CountSat P xs n := by
+  induction xs with
+  | nil => exact ⟨0, CountSat.nil⟩
+  | cons x rest ih =>
+    obtain ⟨n, hn⟩ := ih
+    by_cases hp : P x
+    · exact ⟨n + 1, CountSat.cons_yes hp hn⟩
+    · exact ⟨n, CountSat.cons_no hp hn⟩
+
+theorem countSat_exists_accepts (s : Schema) (xs : List JVal) :
+    ∃ n, CountSat (Accepts s) xs n := by
+  refine ⟨xs.countP (validate s), ?_⟩
+  have h := (countP_eq_iff_countSat (validate s) xs (xs.countP (validate s))).1 rfl
+  exact (countSat_iff_congr fun x _ => validate_iff s x).1 h
+
+theorem countSat_one_of_unique {xs : List Schema} {v : JVal} {i : Nat} {yi : Schema}
+    (hi : xs[i]? = some yi) (hacc : Accepts yi v)
+    (hother : ∀ (j : Nat) (yj : Schema), xs[j]? = some yj → j ≠ i → ¬ Accepts yj v) :
+    CountSat (fun s : { x // x ∈ xs } => Accepts s.1 v) xs.attach 1 := by
+  have hcnt : xs.attach.countP (fun s : { x // x ∈ xs } => validate s.1 v) = 1 := by
+    suffices ∀ (ys : List Schema) (idx : Nat) (y0 : Schema),
+        ys[idx]? = some y0 → validate y0 v = true →
+        (∀ j yj, ys[j]? = some yj → j ≠ idx → validate yj v = false) →
+        ys.attach.countP (fun s : { x // x ∈ ys } => validate s.1 v) = 1 by
+      apply this xs i yi hi ((validate_iff yi v).2 hacc)
+      intro j yj hj hne
+      cases hv : validate yj v
+      · rfl
+      · exact False.elim (hother j yj hj hne ((validate_iff yj v).1 hv))
+    intro ys
+    induction ys with
+    | nil => intro _ _ h; simp at h
+    | cons hd tl ih =>
+      intro idx y0 hget hval hoth
+      rw [List.attach_cons, List.countP_cons]
+      cases idx with
+      | zero =>
+        simp only [List.getElem?_cons_zero, Option.some.injEq] at hget
+        subst hget
+        simp only [hval, ite_true]
+        have htl : (tl.attach.map fun s => (⟨s.1, List.mem_cons_of_mem _ s.2⟩ : { x // x ∈ hd :: tl })).countP
+            (fun s => validate s.1 v) = 0 := by
+          rw [List.countP_map, List.countP_eq_zero]
+          intro ⟨s, hs⟩ _
+          rw [List.mem_iff_getElem?] at hs
+          obtain ⟨j, hj⟩ := hs
+          have := hoth (j + 1) s (by simpa using hj) (by omega)
+          simp [Function.comp, this]
+        omega
+      | succ idx' =>
+        simp only [List.getElem?_cons_succ] at hget
+        have hhd : validate hd v = false := hoth 0 hd rfl (by omega)
+        simp only [hhd, Bool.false_eq_true, ite_false, List.countP_map]
+        exact ih idx' y0 hget hval (fun j yj hj hne => hoth (j + 1) yj (by simpa using hj) (by omega))
+  have hc := (countP_eq_iff_countSat (fun s : { x // x ∈ xs } => validate s.1 v) xs.attach 1).1 hcnt
+  exact (countSat_iff_congr fun s _ => validate_iff s.1 v).1 hc
+
+theorem mem_of_countSat_pos {α : Type} {P : α → Prop} {xs : List α} {n : Nat}
+    (hc : CountSat P xs (n + 1)) : ∃ x ∈ xs, P x := by
+  induction xs generalizing n with
+  | nil => cases hc
+  | cons x rest ih =>
+    cases hc with
+    | cons_yes hp _ => exact ⟨x, List.mem_cons_self .., hp⟩
+    | cons_no _ hr =>
+      obtain ⟨y, hy, hpy⟩ := ih hr
+      exact ⟨y, List.mem_cons_of_mem _ hy, hpy⟩
+
+/-- Combined soundness theorem for `schemaEmptyF`, `disjointF`, and `subsumesF`. -/
+theorem subsumesF_sound_all : ∀ (fuel : Nat),
+    (∀ a, schemaEmptyF fuel a = true → ∀ v, ¬ Accepts a v) ∧
+    (∀ a b, disjointF fuel a b = true → ∀ v, Accepts a v → ¬ Accepts b v) ∧
+    (∀ a b, subsumesF fuel a b = true → Compatible a b)
+  | 0 => ⟨fun _ h => by simp [schemaEmptyF] at h,
+          fun _ _ h => by simp [disjointF] at h,
+          fun _ _ h => by simp [subsumesF] at h⟩
+  | fuel + 1 =>
+    let ⟨ihEmpty, ihDisj, ihSub⟩ := subsumesF_sound_all fuel
+    have hEmpty : ∀ a, schemaEmptyF (fuel + 1) a = true → ∀ v, ¬ Accepts a v := by
+      intro a h v hv
+      cases a with
+      | atom base mult enumAny pref items uniq cont props req add minP maxP pnames depReq depSch =>
+        simp only [schemaEmptyF, Bool.or_eq_true, Bool.and_eq_true] at h
+        rw [Accepts] at hv
+        obtain ⟨hvs, hvm, hve, _, hvobj⟩ := hv
+        rcases h with (((h1 | h2) | h3) | ⟨h4a, h4b⟩)
+        · exact (scalarEmpty_iff base).1 h1 ⟨v, hvs⟩
+        · cases enumAny with
+          | none => simp at h2
           | some es =>
-            cases hal : intLo a.lower with
-            | none =>
-              exfalso
-              obtain ⟨i, _, hnot⟩ := exists_int_not_in_prims (z0 - (es.length : Int)) es
-              let z1 : Int := z0 - (es.length : Int) + (i : Int)
-              have hz1l : LowerOk a.lower (z1 : Rat) := (intLo_iff a.lower z1).mpr (by simp [hal])
-              have hz1u : UpperOk a.upper (z1 : Rat) := by
-                rw [intHi_iff]; intro ah hah
-                have := (intHi_iff a.upper z0).mp hz0u ah hah
-                omega
-              have hz1b := h (.num (z1 : Rat)) ⟨by simp [JVal.kind, Kinds.allows, hi],
-                by intro _ h'; cases h'; exact ⟨hz1l, hz1u⟩, by simp, by simp, by simp [hae]⟩
-              obtain ⟨p, hp, hpeq⟩ := hz1b.2.2.2.2 es hbe
-              exact hnot p hp hpeq
-            | some l =>
-              cases hah : intHi a.upper with
-              | none =>
-                exfalso
-                obtain ⟨i, _, hnot⟩ := exists_int_not_in_prims l es
-                let z1 : Int := l + (i : Int)
-                have hz1l : LowerOk a.lower (z1 : Rat) :=
-                  (intLo_iff a.lower z1).mpr (by intro l' hl'; rw [hal] at hl'; cases hl'; omega)
-                have hz1u : UpperOk a.upper (z1 : Rat) := (intHi_iff a.upper z1).mpr (by simp [hah])
-                have hz1b := h (.num (z1 : Rat)) ⟨by simp [JVal.kind, Kinds.allows, hi],
-                  by intro _ h'; cases h'; exact ⟨hz1l, hz1u⟩, by simp, by simp, by simp [hae]⟩
-                obtain ⟨p, hp, hpeq⟩ := hz1b.2.2.2.2 es hbe
-                exact hnot p hp hpeq
-              | some hi' =>
-                have hle : l ≤ hi' := by
-                  have := (intLo_iff a.lower z0).mp hz0l l hal
-                  have := (intHi_iff a.upper z0).mp hz0u hi' hah
-                  omega
-                have hlt_len : (hi' - l).toNat < es.length := by
-                  apply Classical.byContradiction
-                  intro hge
-                  obtain ⟨i, hi_le, hnot⟩ := exists_int_not_in_prims l es
-                  let z1 : Int := l + (i : Int)
-                  have hz1l : LowerOk a.lower (z1 : Rat) :=
-                    (intLo_iff a.lower z1).mpr (by intro l' hl'; rw [hal] at hl'; cases hl'; omega)
-                  have hz1u : UpperOk a.upper (z1 : Rat) :=
-                    (intHi_iff a.upper z1).mpr (by intro h' hh'; rw [hah] at hh'; cases hh'; omega)
-                  have hz1b := h (.num (z1 : Rat)) ⟨by simp [JVal.kind, Kinds.allows, hi],
-                    by intro _ h'; cases h'; exact ⟨hz1l, hz1u⟩, by simp, by simp, by simp [hae]⟩
-                  obtain ⟨p, hp, hpeq⟩ := hz1b.2.2.2.2 es hbe
-                  exact hnot p hp hpeq
-                simp only [Bool.and_eq_true, decide_eq_true_eq, List.all_eq_true, List.mem_range]
-                refine ⟨⟨hle, hlt_len⟩, fun i hi_lt => ?_⟩
-                rw [scalarB_iff]
-                apply h (.num ((l + (i : Int) : Int) : Rat))
-                have hk : JVal.kind (JVal.num ((l + (i : Int) : Int) : Rat)) = .int := rfl
-                refine ⟨by rw [hk]; exact hi, ?_, by simp, by simp, by simp [hae]⟩
-                intro _ h'; cases h'
-                exact ⟨(intLo_iff a.lower _).mpr (by intro l' hl'; rw [hal] at hl'; cases hl'; omega),
-                  (intHi_iff a.upper _).mpr (by intro h' hh'; rw [hah] at hh'; cases hh'; omega)⟩
-        · simp
-    · -- frac
-      unfold fracKindSub
-      cases hf : a.types.frac
-      · simp
-      · cases hemp : fracEmpty a.lower a.upper
-        · simp only [Bool.not_true, Bool.false_or]
-          cases hsing : fracSingleton a.lower a.upper with
-          | some q0 =>
-            rw [scalarB_iff]
-            have hq0 : q0.den ≠ 1 ∧ LowerOk a.lower q0 ∧ UpperOk a.upper q0 := by
-              unfold fracSingleton at hsing
-              cases halo : a.lower <;> cases hahi : a.upper <;> simp [halo, hahi] at hsing
-              rename_i al ah
-              obtain ⟨⟨⟨⟨heq, hal_e⟩, hah_e⟩, hden⟩, rfl⟩ := hsing
-              exact ⟨hden, by simp [LowerOk, hal_e], by simp [UpperOk, hah_e, heq]⟩
-            exact h (.num q0) ⟨by simp [JVal.kind, hq0.1, Kinds.allows, hf],
-              by intro _ h'; cases h'; exact ⟨hq0.2.1, hq0.2.2⟩, by simp, by simp, by simp [hae]⟩
-          | none =>
-            have hbe : b.enum = none := by
-              cases hbe' : b.enum with
-              | none => rfl
+            cases es with
+            | nil => obtain ⟨_, hmem, _⟩ := hve [] rfl; cases hmem
+            | cons _ _ => simp at h2
+        · cases mult with
+          | none => simp at h3
+          | some m =>
+            simp only [Bool.and_eq_true, Bool.not_eq_true', decide_eq_true_eq] at h3
+            cases v with
+            | num q => obtain ⟨hmpos, _⟩ := hvm q rfl; grind
+            | null => have := hvs.1; simp [JVal.kind, Kinds.allows, h3.1.1.1.1.2] at this
+            | bool _ => have := hvs.1; simp [JVal.kind, Kinds.allows, h3.1.1.1.2] at this
+            | str _ => have := hvs.1; simp [JVal.kind, Kinds.allows, h3.1.1.2] at this
+            | arr _ => have := hvs.1; simp [JVal.kind, Kinds.allows, h3.1.2] at this
+            | obj _ => have := hvs.1; simp [JVal.kind, Kinds.allows, h3.2] at this
+        · cases v with
+          | obj kvs =>
+            obtain ⟨hreq, hprops, hadd, hlen, _, _, _⟩ := hvobj kvs rfl
+            rcases h4b with ((((hno | henum) | hlemp) | hmaxr) | hreqe)
+            · have := hvs.1; simp [JVal.kind, Kinds.allows] at this; simp [this] at hno
+            · cases he : base.enum with
+              | none => simp [he] at henum
               | some es =>
-                exfalso
-                obtain ⟨q, hqd, hl, hu, hnot⟩ := exists_frac_not_in_prims hemp hsing es
-                have hqb := h (.num q) ⟨by simp [JVal.kind, hqd, Kinds.allows, hf],
-                  by intro _ h'; cases h'; exact ⟨hl, hu⟩, by simp, by simp, by simp [hae]⟩
-                obtain ⟨p, hp, hpeq⟩ := hqb.2.2.2.2 es hbe'
-                exact hnot p hp hpeq
-            obtain ⟨q0, hq0d, hq0l, hq0u, _⟩ := exists_frac_not_in_prims hemp hsing []
-            have hq0b := h (.num q0) ⟨by simp [JVal.kind, hq0d, Kinds.allows, hf],
-              by intro _ h'; cases h'; exact ⟨hq0l, hq0u⟩, by simp, by simp, by simp [hae]⟩
-            simp only [Bool.and_eq_true, Option.isNone_iff_eq_none]
-            refine ⟨⟨⟨hbe, by simpa [JVal.kind, hq0d, Kinds.allows] using hq0b.1⟩, ?_⟩, ?_⟩
-            · -- lowerSub (fracNorm a.lower) (fracNorm b.lower)
-              cases hbl : b.lower with
-              | none => simp [fracNorm, lowerSub]
-              | some bl =>
-                cases hal : a.lower with
-                | none =>
-                  exfalso
-                  obtain ⟨q1, hq1d, hq1lt⟩ := exists_frac_below (min bl.val q0)
-                  have hq1u : UpperOk a.upper q1 := by
-                    cases hau : a.upper with
-                    | none => trivial
-                    | some au =>
-                      rw [hau] at hq0u
-                      cases he : au.excl <;> simp [UpperOk, he] at hq0u ⊢ <;> grind
-                  have hq1b := h (.num q1) ⟨by simp [JVal.kind, hq1d, Kinds.allows, hf],
-                    by intro _ h'; cases h'; exact ⟨by simp [hal, LowerOk], hq1u⟩,
-                    by simp, by simp, by simp [hae]⟩
-                  have hbl1 := (hq1b.2.1 q1 rfl).1
-                  rw [hbl] at hbl1
-                  cases he : bl.excl <;> simp [LowerOk, he] at hbl1 <;> grind
-                | some al =>
-                  apply Classical.byContradiction
-                  intro hsub
-                  simp only [fracNorm, lowerSub, Bool.or_eq_true, Bool.and_eq_true,
-                    decide_eq_true_eq, Bool.not_eq_true', not_or, not_and] at hsub
-                  have hnot_lt : al.val ≤ bl.val := by
-                    have := hsub.1; split at this <;> split at this <;> grind
-                  by_cases heq : al.val = bl.val
-                  · have hden_al : al.val.den ≠ 1 := by
-                      intro hd
-                      have hd_bl : bl.val.den = 1 := heq ▸ hd
-                      have h2 := hsub.2
-                      simp [hd_bl, heq] at h2
-                    have hden_bl : bl.val.den ≠ 1 := heq ▸ hden_al
-                    have hae_f : al.excl = false := by
-                      have h2 := hsub.2
-                      cases hx : al.excl
-                      · rfl
-                      · simp [hden_bl, heq, hx] at h2
-                    have hbe_t : bl.excl = true := by
-                      have h2 := hsub.2
-                      cases hy : bl.excl
-                      · simp [hden_bl, heq, hy] at h2
-                      · rfl
-                    have hau_ok : UpperOk a.upper al.val := by
-                      cases hau : a.upper with
-                      | none => trivial
-                      | some au =>
-                        rw [hau] at hq0u
-                        rw [hal] at hq0l
-                        cases he1 : al.excl <;> cases he2 : au.excl <;>
-                          simp [LowerOk, UpperOk, he1, he2] at hq0l hq0u ⊢ <;> grind
-                    have hqb := h (.num al.val) ⟨by simp [JVal.kind, hden_al, Kinds.allows, hf],
-                      by intro _ h'; cases h'; exact ⟨by simp [hal, LowerOk, hae_f], hau_ok⟩,
-                      by simp, by simp, by simp [hae]⟩
-                    have hbl1 := (hqb.2.1 al.val rfl).1
-                    simp [hbl, LowerOk, hbe_t, heq] at hbl1
-                  · have hlt : al.val < bl.val := by grind
-                    have hau_gt : ∀ au, a.upper = some au → al.val < au.val := by
-                      intro au hau
-                      rw [hal, hau] at hemp hsing
-                      simp only [fracEmpty, Bool.or_eq_false_iff, Bool.and_eq_false_iff,
-                        decide_eq_false_iff_not] at hemp
-                      simp only [fracSingleton, Bool.and_eq_true, decide_eq_true_eq,
-                        Bool.not_eq_true', bne_iff_ne] at hsing
-                      apply Classical.byContradiction
-                      intro hge
-                      have hab : al.val = au.val := by grind
-                      rcases hemp.2 with hne' | hcond
-                      · exact hne' hab
-                      · obtain ⟨⟨h1, h2⟩, h3⟩ := hcond
-                        have h3' : au.val.den ≠ 1 := hab ▸ h3
-                        rw [hab, h1, h2] at hsing
-                        simp [h3'] at hsing
-                    let hiBound : Rat := match a.upper with
-                      | none => bl.val
-                      | some au => min bl.val au.val
-                    have hlt_hi : al.val < hiBound := by
-                      dsimp [hiBound]
-                      cases hau : a.upper with
-                      | none => exact hlt
-                      | some au => have := hau_gt au hau; grind
-                    obtain ⟨q1, hq1d, hq1gt, hq1lt⟩ := exists_frac_between hlt_hi
-                    have hq1l : LowerOk a.lower q1 := by
-                      rw [hal]; cases he : al.excl <;> simp [LowerOk, he] <;> grind
-                    have hq1u : UpperOk a.upper q1 := by
-                      cases hau : a.upper with
-                      | none => trivial
-                      | some au =>
-                        dsimp [hiBound] at hq1lt; rw [hau] at hq1lt
-                        cases he : au.excl <;> simp [UpperOk, he] <;> grind
-                    have hq1b := h (.num q1) ⟨by simp [JVal.kind, hq1d, Kinds.allows, hf],
-                      by intro _ h'; cases h'; exact ⟨hq1l, hq1u⟩, by simp, by simp, by simp [hae]⟩
-                    have hbl1 := (hq1b.2.1 q1 rfl).1
-                    rw [hbl] at hbl1
-                    have hq1_lt_bl : q1 < bl.val := by
-                      dsimp [hiBound] at hq1lt
-                      cases hau : a.upper <;> rw [hau] at hq1lt <;> grind
-                    cases he : bl.excl <;> simp [LowerOk, he] at hbl1 <;> grind
-            · -- upperSub (fracNorm a.upper) (fracNorm b.upper)
-              cases hbu : b.upper with
-              | none => simp [fracNorm, upperSub]
-              | some bu =>
-                cases hau : a.upper with
-                | none =>
-                  exfalso
-                  obtain ⟨q1, hq1d, hq1gt⟩ := exists_frac_above (max bu.val q0)
-                  have hq1l : LowerOk a.lower q1 := by
-                    cases hal : a.lower with
-                    | none => trivial
-                    | some al =>
-                      rw [hal] at hq0l
-                      cases he : al.excl <;> simp [LowerOk, he] at hq0l ⊢ <;> grind
-                  have hq1b := h (.num q1) ⟨by simp [JVal.kind, hq1d, Kinds.allows, hf],
-                    by intro _ h'; cases h'; exact ⟨hq1l, by simp [hau, UpperOk]⟩,
-                    by simp, by simp, by simp [hae]⟩
-                  have hbu1 := (hq1b.2.1 q1 rfl).2
-                  rw [hbu] at hbu1
-                  cases he : bu.excl <;> simp [UpperOk, he] at hbu1 <;> grind
-                | some au =>
-                  apply Classical.byContradiction
-                  intro hsub
-                  simp only [fracNorm, upperSub, Bool.or_eq_true, Bool.and_eq_true,
-                    decide_eq_true_eq, Bool.not_eq_true', not_or, not_and] at hsub
-                  have hnot_lt : bu.val ≤ au.val := by
-                    have := hsub.1; split at this <;> split at this <;> grind
-                  by_cases heq : au.val = bu.val
-                  · have hden_au : au.val.den ≠ 1 := by
-                      intro hd
-                      have hd_bu : bu.val.den = 1 := heq ▸ hd
-                      have h2 := hsub.2
-                      simp [hd_bu, heq] at h2
-                    have hden_bu : bu.val.den ≠ 1 := heq ▸ hden_au
-                    have hae_f : au.excl = false := by
-                      have h2 := hsub.2
-                      cases hx : au.excl
-                      · rfl
-                      · simp [hden_bu, heq, hx] at h2
-                    have hbe_t : bu.excl = true := by
-                      have h2 := hsub.2
-                      cases hy : bu.excl
-                      · simp [hden_bu, heq, hy] at h2
-                      · rfl
-                    have hal_ok : LowerOk a.lower au.val := by
-                      cases hal : a.lower with
-                      | none => trivial
-                      | some al =>
-                        rw [hal] at hq0l
-                        rw [hau] at hq0u
-                        cases he1 : al.excl <;> cases he2 : au.excl <;>
-                          simp [LowerOk, UpperOk, he1, he2] at hq0l hq0u ⊢ <;> grind
-                    have hqb := h (.num au.val) ⟨by simp [JVal.kind, hden_au, Kinds.allows, hf],
-                      by intro _ h'; cases h'; exact ⟨hal_ok, by simp [hau, UpperOk, hae_f]⟩,
-                      by simp, by simp, by simp [hae]⟩
-                    have hbu1 := (hqb.2.1 au.val rfl).2
-                    simp [hbu, UpperOk, hbe_t, heq] at hbu1
-                  · have hlt : bu.val < au.val := by grind
-                    have hal_lt : ∀ al, a.lower = some al → al.val < au.val := by
-                      intro al hal
-                      rw [hal, hau] at hemp hsing
-                      simp only [fracEmpty, Bool.or_eq_false_iff, Bool.and_eq_false_iff,
-                        decide_eq_false_iff_not] at hemp
-                      simp only [fracSingleton, Bool.and_eq_true, decide_eq_true_eq,
-                        Bool.not_eq_true', bne_iff_ne] at hsing
-                      apply Classical.byContradiction
-                      intro hge
-                      have hab : al.val = au.val := by grind
-                      rcases hemp.2 with hne' | hcond
-                      · exact hne' hab
-                      · obtain ⟨⟨h1, h2⟩, h3⟩ := hcond
-                        have h3' : au.val.den ≠ 1 := hab ▸ h3
-                        rw [hab, h1, h2] at hsing
-                        simp [h3'] at hsing
-                    let loBound : Rat := match a.lower with
-                      | none => bu.val
-                      | some al => max bu.val al.val
-                    have hlt_lo : loBound < au.val := by
-                      dsimp [loBound]
-                      cases hal : a.lower with
-                      | none => exact hlt
-                      | some al => have := hal_lt al hal; grind
-                    obtain ⟨q1, hq1d, hq1gt, hq1lt⟩ := exists_frac_between hlt_lo
-                    have hq1l : LowerOk a.lower q1 := by
-                      cases hal : a.lower with
-                      | none => trivial
-                      | some al =>
-                        dsimp [loBound] at hq1gt; rw [hal] at hq1gt
-                        cases he : al.excl <;> simp [LowerOk, he] <;> grind
-                    have hq1u : UpperOk a.upper q1 := by
-                      rw [hau]; cases he : au.excl <;> simp [UpperOk, he] <;> grind
-                    have hq1b := h (.num q1) ⟨by simp [JVal.kind, hq1d, Kinds.allows, hf],
-                      by intro _ h'; cases h'; exact ⟨hq1l, hq1u⟩, by simp, by simp, by simp [hae]⟩
-                    have hbu1 := (hq1b.2.1 q1 rfl).2
-                    rw [hbu] at hbu1
-                    have hq1_gt_bu : bu.val < q1 := by
-                      dsimp [loBound] at hq1gt
-                      cases hal : a.lower <;> rw [hal] at hq1gt <;> grind
-                    cases he : bu.excl <;> simp [UpperOk, he] at hbu1 <;> grind
-        · simp
-    · -- str
-      unfold strKindSub
-      cases hs : a.types.str
-      · simp
-      · cases hemp : lenEmpty a.minLength a.maxLength
-        · simp only [Bool.not_true, Bool.false_or]
-          have hex : ∃ n : Nat, LenOk a.minLength a.maxLength n := by
-            apply Classical.byContradiction
-            intro hne
-            have := (lenEmpty_iff a.minLength a.maxLength).mpr hne
-            simp [hemp] at this
-          obtain ⟨n0, hn0⟩ := hex
-          split
-          · rename_i hmax0
-            simp only [beq_iff_eq] at hmax0
-            have h0 : n0 = 0 := by have := hn0.2 0 hmax0; omega
-            subst h0
-            rw [scalarB_iff]
-            exact h (.str "") ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
-              by intro _ h'; cases h'; simpa using hn0, by simp, by simp [hae]⟩
-          · rename_i hmax_ne
-            simp only [beq_iff_eq] at hmax_ne
-            have hbe : b.enum = none := hstrEnum hae hs hemp hmax_ne
-            have hn0b := h (.str (String.ofList (List.replicate n0 'a')))
-              ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
-               by intro _ h'; cases h'; simpa using hn0, by simp, by simp [hae]⟩
-            simp only [Bool.and_eq_true, Option.isNone_iff_eq_none]
-            refine ⟨⟨⟨hbe, by simpa [JVal.kind, Kinds.allows] using hn0b.1⟩, ?_⟩, ?_⟩
-            · cases hbl : b.minLength with
-              | none => simp [lenLoSub]
-              | some bm =>
-                simp only [lenLoSub, decide_eq_true_eq]
-                let nmin := a.minLength.getD 0
-                have hmin_ok : LenOk a.minLength a.maxLength nmin := by
-                  constructor
-                  · intro m hm; simp [nmin, hm]
-                  · intro m hm
-                    have h1 : nmin ≤ n0 := by
-                      cases hal : a.minLength with
-                      | none => dsimp [nmin]; rw [hal]; simp
-                      | some k => dsimp [nmin]; rw [hal]; exact hn0.1 k hal
-                    have h2 := hn0.2 m hm
-                    omega
-                have hmb := h (.str (String.ofList (List.replicate nmin 'a')))
-                  ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
-                   by intro _ h'; cases h'; simpa using hmin_ok, by simp, by simp [hae]⟩
-                have := (hmb.2.2.1 _ rfl).1 bm hbl
-                simpa using this
-            · cases hbh : b.maxLength with
-              | none => simp [lenHiSub]
-              | some bm =>
-                cases hah : a.maxLength with
-                | none =>
-                  exfalso
-                  let n1 := max n0 (bm + 1)
-                  have hn1_ok : LenOk a.minLength a.maxLength n1 := by
-                    constructor
-                    · intro m hm; have := hn0.1 m hm; omega
-                    · intro m hm; simp [hah] at hm
-                  have hmb := h (.str (String.ofList (List.replicate n1 'a')))
-                    ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
-                     by intro _ h'; cases h'; simpa using hn1_ok, by simp, by simp [hae]⟩
-                  have := (hmb.2.2.1 _ rfl).2 bm hbh
-                  simp [n1] at this
-                  omega
-                | some am =>
-                  simp only [lenHiSub, decide_eq_true_eq]
-                  have ham_ok : LenOk a.minLength a.maxLength am := by
-                    constructor
-                    · intro m hm
-                      have := hn0.1 m hm
-                      have := hn0.2 am hah
-                      omega
-                    · intro m hm; rw [hah] at hm; cases hm; omega
-                  have hmb := h (.str (String.ofList (List.replicate am 'a')))
-                    ⟨by simp [JVal.kind, Kinds.allows, hs], by simp,
-                     by intro _ h'; cases h'; simpa using ham_ok, by simp, by simp [hae]⟩
-                  have := (hmb.2.2.1 _ rfl).2 bm hbh
-                  simpa using this
-        · simp
-    · -- arr
-      unfold arrKindSub
-      cases ha : a.types.arr
-      · simp
-      · cases hemp : lenEmpty a.minItems a.maxItems
-        · simp only [Bool.not_true, Bool.false_or]
-          have hex : ∃ n : Nat, LenOk a.minItems a.maxItems n := by
-            apply Classical.byContradiction
-            intro hne
-            have := (lenEmpty_iff a.minItems a.maxItems).mpr hne
-            simp [hemp] at this
-          obtain ⟨n0, hn0⟩ := hex
-          have hn0b := h (.arr (List.replicate n0 .null))
-            ⟨by simp [JVal.kind, Kinds.allows, ha], by simp, by simp,
-             by intro _ h'; cases h'; simpa using hn0, by simp [hae]⟩
-          have hbe : b.enum = none := by
-            cases hbe' : b.enum with
-            | none => rfl
-            | some es =>
-              exfalso
-              obtain ⟨p, _, hp⟩ := hn0b.2.2.2.2 es hbe'
-              cases p <;> simp [Prim.toJVal] at hp
-          simp only [Bool.and_eq_true, Option.isNone_iff_eq_none]
-          refine ⟨⟨⟨hbe, by simpa [JVal.kind, Kinds.allows] using hn0b.1⟩, ?_⟩, ?_⟩
-          · cases hbl : b.minItems with
-            | none => simp [lenLoSub]
-            | some bm =>
-              simp only [lenLoSub, decide_eq_true_eq]
-              let nmin := a.minItems.getD 0
-              have hmin_ok : LenOk a.minItems a.maxItems nmin := by
-                constructor
-                · intro m hm; simp [nmin, hm]
-                · intro m hm
-                  have h1 : nmin ≤ n0 := by
-                    cases hal : a.minItems with
-                    | none => dsimp [nmin]; rw [hal]; simp
-                    | some k => dsimp [nmin]; rw [hal]; exact hn0.1 k hal
-                  have h2 := hn0.2 m hm
-                  omega
-              have hmb := h (.arr (List.replicate nmin .null))
-                ⟨by simp [JVal.kind, Kinds.allows, ha], by simp, by simp,
-                 by intro _ h'; cases h'; simpa using hmin_ok, by simp [hae]⟩
-              have := (hmb.2.2.2.1 _ rfl).1 bm hbl
-              simpa using this
-          · cases hbh : b.maxItems with
-            | none => simp [lenHiSub]
-            | some bm =>
-              cases hah : a.maxItems with
-              | none =>
-                exfalso
-                let n1 := max n0 (bm + 1)
-                have hn1_ok : LenOk a.minItems a.maxItems n1 := by
-                  constructor
-                  · intro m hm; have := hn0.1 m hm; omega
-                  · intro m hm; simp [hah] at hm
-                have hmb := h (.arr (List.replicate n1 .null))
-                  ⟨by simp [JVal.kind, Kinds.allows, ha], by simp, by simp,
-                   by intro _ h'; cases h'; simpa using hn1_ok, by simp [hae]⟩
-                have := (hmb.2.2.2.1 _ rfl).2 bm hbh
-                simp [n1] at this
+                obtain ⟨p, _, hp⟩ := hvs.2.2.2.2 es he
+                cases p <;> simp [Prim.toJVal] at hp
+            · exact (lenEmpty_iff minP maxP).1 hlemp ⟨_, hlen⟩
+            · cases hmp : maxP with
+              | none => simp [hmp] at hmaxr
+              | some m =>
+                simp only [hmp, decide_eq_true_eq] at hmaxr
+                have h1 := hlen.2 m hmp
+                have h2 := required_le_eraseDups_keys hreq
                 omega
-              | some am =>
-                simp only [lenHiSub, decide_eq_true_eq]
-                have ham_ok : LenOk a.minItems a.maxItems am := by
-                  constructor
-                  · intro m hm
-                    have := hn0.1 m hm
-                    have := hn0.2 am hah
+            · rw [List.any_eq_true] at hreqe
+              obtain ⟨k, hk, hemp⟩ := hreqe
+              obtain ⟨x, hx⟩ := hreq k hk
+              have hacc : Accepts (atomPropSchema props add k) x := by
+                unfold atomPropSchema
+                cases hp : props.lookup k with
+                | some s => simp [Option.orElse]; exact hprops k x hx s hp
+                | none =>
+                  cases ha : add with
+                  | some s => simp [Option.orElse]; exact hadd k x hx hp s ha
+                  | none => simp [Option.orElse]; exact accepts_top x
+              exact ihEmpty _ hemp x hacc
+          | null | bool _ | num _ | str _ | arr _ =>
+            exact (scalarEmpty_iff base.withoutObj).1 h4a ⟨_, scalarAccepts_withoutObj hvs (by intro _ h; cases h)⟩
+      | allOf xs =>
+        simp only [schemaEmptyF, Bool.or_eq_true, List.any_eq_true] at h
+        rw [Accepts] at hv
+        rcases h with ⟨s, hs, hemp⟩ | hm
+        · exact ihEmpty s hemp v (hv s hs)
+        · cases hml : mergeAtomList xs with
+          | none => simp [hml] at hm
+          | some m =>
+            rw [hml] at hm
+            exact ihEmpty m hm v (mergeAtomList_sound hml hv)
+      | anyOf xs =>
+        simp only [schemaEmptyF, List.all_eq_true] at h
+        rw [Accepts] at hv
+        obtain ⟨⟨s, hs⟩, hvs⟩ := hv
+        exact ihEmpty s (h s hs) v hvs
+      | oneOf xs =>
+        simp only [schemaEmptyF, List.all_eq_true] at h
+        rw [Accepts] at hv
+        obtain ⟨⟨s, hs⟩, _, hvs⟩ := mem_of_countSat_pos hv
+        exact ihEmpty s (h s hs) v hvs
+      | not s =>
+        simp only [schemaEmptyF] at h
+        rw [Accepts] at hv
+        exact hv (ihSub Schema.top s h v (accepts_top v))
+      | cond ifS thenS elseS =>
+        simp only [schemaEmptyF, Bool.and_eq_true] at h
+        rw [Accepts] at hv
+        by_cases hif : Accepts ifS v
+        · cases ht : thenS with
+          | none => rw [ht] at h; exact ihEmpty ifS h.1 v hif
+          | some t => rw [ht] at h; exact ihEmpty t h.1 v (hv.1 hif t ht)
+        · cases he : elseS with
+          | none => rw [he] at h; exact hif (ihSub Schema.top ifS h.2 v (accepts_top v))
+          | some e => rw [he] at h; exact ihEmpty e h.2 v (hv.2 hif e he)
+    have hDisj : ∀ a b, disjointF (fuel + 1) a b = true → ∀ v, Accepts a v → ¬ Accepts b v := by
+      intro a b h v ha hb
+      simp only [disjointF, Bool.or_eq_true] at h
+      rcases h with (h1 | h2) | h3
+      · exact ihEmpty a h1 v ha
+      · exact ihEmpty b h2 v hb
+      · cases a with
+        | not a' => rw [Accepts] at ha; exact ha (ihSub b a' h3 v hb)
+        | allOf xs =>
+          cases b with
+          | not b' => rw [Accepts] at hb; exact hb (ihSub (.allOf xs) b' h3 v ha)
+          | _ =>
+            rw [List.any_eq_true] at h3
+            obtain ⟨x, hx, hd⟩ := h3
+            rw [Accepts] at ha
+            exact ihDisj x _ hd v (ha x hx) hb
+        | anyOf xs =>
+          cases b with
+          | not b' => rw [Accepts] at hb; exact hb (ihSub (.anyOf xs) b' h3 v ha)
+          | allOf ys =>
+            rw [List.any_eq_true] at h3
+            obtain ⟨y, hy, hd⟩ := h3
+            rw [Accepts] at hb
+            exact ihDisj _ y hd v ha (hb y hy)
+          | _ =>
+            rw [List.all_eq_true] at h3
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihDisj x _ (h3 x hx) v hxa hb
+        | oneOf xs =>
+          cases b with
+          | not b' => rw [Accepts] at hb; exact hb (ihSub (.oneOf xs) b' h3 v ha)
+          | allOf ys =>
+            rw [List.any_eq_true] at h3
+            obtain ⟨y, hy, hd⟩ := h3
+            rw [Accepts] at hb
+            exact ihDisj _ y hd v ha (hb y hy)
+          | anyOf ys =>
+            rw [List.all_eq_true] at h3
+            rw [Accepts] at hb
+            obtain ⟨⟨y, hy⟩, hyb⟩ := hb
+            exact ihDisj _ y (h3 y hy) v ha hyb
+          | _ =>
+            rw [List.all_eq_true] at h3
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihDisj x _ (h3 x hx) v hxa hb
+        | cond ifA thenA elseA =>
+          cases b with
+          | not b' => rw [Accepts] at hb; exact hb (ihSub _ b' h3 v ha)
+          | allOf ys =>
+            rw [List.any_eq_true] at h3
+            obtain ⟨y, hy, hd⟩ := h3
+            rw [Accepts] at hb
+            exact ihDisj _ y hd v ha (hb y hy)
+          | anyOf ys =>
+            rw [List.all_eq_true] at h3
+            rw [Accepts] at hb
+            obtain ⟨⟨y, hy⟩, hyb⟩ := hb
+            exact ihDisj _ y (h3 y hy) v ha hyb
+          | oneOf ys =>
+            rw [List.all_eq_true] at h3
+            rw [Accepts] at hb
+            obtain ⟨⟨y, hy⟩, _, hyb⟩ := mem_of_countSat_pos hb
+            exact ihDisj _ y (h3 y hy) v ha hyb
+          | _ => simp at h3
+        | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
+          cases b with
+          | not b' => rw [Accepts] at hb; exact hb (ihSub _ b' h3 v ha)
+          | allOf ys =>
+            rw [List.any_eq_true] at h3
+            obtain ⟨y, hy, hd⟩ := h3
+            rw [Accepts] at hb
+            exact ihDisj _ y hd v ha (hb y hy)
+          | anyOf ys =>
+            rw [List.all_eq_true] at h3
+            rw [Accepts] at hb
+            obtain ⟨⟨y, hy⟩, hyb⟩ := hb
+            exact ihDisj _ y (h3 y hy) v ha hyb
+          | oneOf ys =>
+            rw [List.all_eq_true] at h3
+            rw [Accepts] at hb
+            obtain ⟨⟨y, hy⟩, _, hyb⟩ := mem_of_countSat_pos hb
+            exact ihDisj _ y (h3 y hy) v ha hyb
+          | cond _ _ _ => simp at h3
+          | atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
+            rw [Accepts] at ha hb
+            simp only [Bool.or_eq_true, Bool.and_eq_true] at h3
+            have hm : ScalarAccepts (mergeScalar b1 b2) v := mergeScalar_sound ha.1 hb.1
+            rcases h3 with hsc | ⟨hno, hcr⟩
+            · exact (scalarEmpty_iff _).1 hsc ⟨v, hm⟩
+            · cases v with
+              | obj kvs =>
+                rw [List.any_eq_true] at hcr
+                obtain ⟨k, hk, hdk⟩ := hcr
+                rw [List.mem_eraseDups, List.mem_append] at hk
+                have hex : ∃ x, (k, x) ∈ kvs := by
+                  rcases hk with h1 | h2
+                  · exact (ha.2.2.2.2 kvs rfl).1 k h1
+                  · exact (hb.2.2.2.2 kvs rfl).1 k h2
+                obtain ⟨x, hx⟩ := hex
+                have hax : Accepts (atomPropSchema pr1 a1 k) x := by
+                  unfold atomPropSchema
+                  cases hp : pr1.lookup k with
+                  | some s => simp [Option.orElse]; exact (ha.2.2.2.2 kvs rfl).2.1 k x hx s hp
+                  | none =>
+                    cases had : a1 with
+                    | some s => simp [Option.orElse]; exact (ha.2.2.2.2 kvs rfl).2.2.1 k x hx hp s had
+                    | none => simp [Option.orElse]; exact accepts_top x
+                have hbx : Accepts (atomPropSchema pr2 a2 k) x := by
+                  unfold atomPropSchema
+                  cases hp : pr2.lookup k with
+                  | some s => simp [Option.orElse]; exact (hb.2.2.2.2 kvs rfl).2.1 k x hx s hp
+                  | none =>
+                    cases had : a2 with
+                    | some s => simp [Option.orElse]; exact (hb.2.2.2.2 kvs rfl).2.2.1 k x hx hp s had
+                    | none => simp [Option.orElse]; exact accepts_top x
+                exact ihDisj _ _ hdk x hax hbx
+              | null | bool _ | num _ | str _ | arr _ =>
+                exact (scalarEmpty_iff _).1 hno ⟨_, scalarAccepts_withoutObj hm (by intro _ h; cases h)⟩
+    have hSub : ∀ a b, subsumesF (fuel + 1) a b = true → Compatible a b := by
+      intro a b h v ha
+      unfold subsumesF at h
+      split at h
+      · rename_i hemp; exact False.elim (ihEmpty a hemp v ha)
+      · cases b with
+        | allOf ys =>
+          rw [Accepts]
+          rw [List.all_eq_true] at h
+          intro y hy
+          exact ihSub a y (h y hy) v ha
+        | anyOf ys =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | _ =>
+            rw [List.any_eq_true] at h
+            obtain ⟨y, hy, hsub⟩ := h
+            rw [Accepts]
+            exact ⟨⟨y, hy⟩, ihSub _ y hsub v ha⟩
+        | oneOf ys =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | _ =>
+            rw [Accepts]
+            cases ys with
+            | nil => simp at h
+            | cons y0 yrest =>
+              cases yrest with
+              | nil =>
+                have hy0 : Accepts y0 v := ihSub _ y0 h v ha
+                exact countSat_one_of_unique (i := 0) (yi := y0) rfl hy0 (by
+                  intro j yj hj hne
+                  cases j with
+                  | zero => omega
+                  | succ j' => simp at hj)
+              | cons y1 yrest2 =>
+                rw [List.any_eq_true] at h
+                obtain ⟨⟨yi, i⟩, hmemi, hcond⟩ := h
+                simp only [Bool.and_eq_true, List.all_eq_true, Bool.or_eq_true, beq_iff_eq] at hcond
+                obtain ⟨hsubi, hdisj⟩ := hcond
+                rw [List.mem_zipIdx_iff_getElem?] at hmemi
+                simp only at hmemi
+                refine countSat_one_of_unique (i := i) (yi := yi) hmemi (ihSub _ yi hsubi v ha) ?_
+                intro j yj hj hne
+                have hmemj : (yj, j) ∈ (y0 :: y1 :: yrest2).zipIdx := by
+                  rw [List.mem_zipIdx_iff_getElem?]; simpa using hj
+                rcases hdisj (yj, j) hmemj with heq | hd
+                · exact False.elim (hne heq.symm)
+                · exact ihDisj _ yj hd v ha
+        | not b' =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | not a' =>
+            rw [Accepts] at ha ⊢
+            intro hb'
+            exact ha (ihSub b' a' h v hb')
+          | _ =>
+            rw [Accepts]
+            exact ihDisj _ b' h v ha
+        | cond ifB thenB elseB =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | not a' =>
+            cases a' with
+            | not a'' =>
+              exact ihSub a'' _ h v (Classical.byContradiction fun hna => by
+                rw [Accepts] at ha; exact ha (by rw [Accepts]; exact hna))
+            | _ =>
+              simp only [Bool.and_eq_true] at h
+              rw [Accepts]
+              constructor
+              · intro hif t ht
+                rw [ht] at h; simp only [Bool.or_eq_true] at h
+                rcases h.1 with hd | hst
+                · exact False.elim (ihDisj _ ifB hd v ha hif)
+                · exact ihSub _ t hst v ha
+              · intro hnif e he
+                rw [he] at h; simp only [Bool.or_eq_true] at h
+                rcases h.2 with hsif | hse
+                · exact False.elim (hnif (ihSub _ ifB hsif v ha))
+                · exact ihSub _ e hse v ha
+          | cond ifA thenA elseA =>
+            simp only [Bool.or_eq_true, Bool.and_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨⟨⟨hifAB, hifBA⟩, hThen⟩, hElse⟩ | ⟨hThen, hElse⟩
+            · rw [Accepts]
+              constructor
+              · intro hifB tb htb
+                have hifA : Accepts ifA v := ihSub ifB ifA hifBA v hifB
+                rw [htb] at hThen
+                cases hta : thenA with
+                | none => rw [hta] at hThen; exact ihSub ifA tb hThen v hifA
+                | some ta =>
+                  rw [hta] at hThen; simp only [Bool.or_eq_true] at hThen
+                  rcases hThen with hs | hall
+                  · exact ihSub ta tb hs v (ha.1 hifA ta hta)
+                  · exact ihSub (.allOf [ifA, ta]) tb hall v (by
+                      rw [Accepts]; intro s hs
+                      simp only [List.mem_cons, List.not_mem_nil, or_false] at hs
+                      rcases hs with rfl | rfl
+                      · exact hifA
+                      · exact ha.1 hifA s hta)
+              · intro hnifB eb heb
+                have hnifA : ¬ Accepts ifA v := fun hifA => hnifB (ihSub ifA ifB hifAB v hifA)
+                rw [heb] at hElse
+                cases hea : elseA with
+                | none => rw [hea] at hElse; exact ihSub (.not ifA) eb hElse v (by rw [Accepts]; exact hnifA)
+                | some ea => rw [hea] at hElse; exact ihSub ea eb hElse v (ha.2 hnifA ea hea)
+            · by_cases hif : Accepts ifA v
+              · cases ht : thenA with
+                | none => rw [ht] at hThen; exact ihSub ifA _ hThen v hif
+                | some t => rw [ht] at hThen; exact ihSub t _ hThen v (ha.1 hif t ht)
+              · cases he : elseA with
+                | none => rw [he] at hElse; exact ihSub (.not ifA) _ hElse v (by rw [Accepts]; exact hif)
+                | some e => rw [he] at hElse; exact ihSub e _ hElse v (ha.2 hif e he)
+          | _ =>
+            simp only [Bool.and_eq_true] at h
+            rw [Accepts]
+            constructor
+            · intro hif t ht
+              rw [ht] at h
+              simp only [Bool.or_eq_true] at h
+              rcases h.1 with hd | hst
+              · exact False.elim (ihDisj _ ifB hd v ha hif)
+              · exact ihSub _ t hst v ha
+            · intro hnif e he
+              rw [he] at h
+              simp only [Bool.or_eq_true] at h
+              rcases h.2 with hsif | hse
+              · exact False.elim (hnif (ihSub _ ifB hsif v ha))
+              · exact ihSub _ e hse v ha
+        | atom b2 m2 e2 p2 i2 u2 c2 pr2 r2 a2 min2 max2 pn2 dr2 ds2 =>
+          cases a with
+          | anyOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, hxa⟩ := ha
+            exact ihSub x _ (h x hx) v hxa
+          | oneOf xs =>
+            rw [List.all_eq_true] at h
+            rw [Accepts] at ha
+            obtain ⟨⟨x, hx⟩, _, hxa⟩ := mem_of_countSat_pos ha
+            exact ihSub x _ (h x hx) v hxa
+          | allOf xs =>
+            simp only [Bool.or_eq_true, List.any_eq_true] at h
+            rw [Accepts] at ha
+            rcases h with ⟨x, hx, hsub⟩ | hm
+            · exact ihSub x _ hsub v (ha x hx)
+            · cases hml : mergeAtomList xs with
+              | none => simp [hml] at hm
+              | some m => rw [hml] at hm; exact ihSub m _ hm v (mergeAtomList_sound hml ha)
+          | not a' =>
+            cases a' with
+            | not a'' =>
+              exact ihSub a'' _ h v (Classical.byContradiction fun hna => by
+                rw [Accepts] at ha; exact ha (by rw [Accepts]; exact hna))
+            | _ => simp at h
+          | cond ifA thenA elseA =>
+            simp only [Bool.and_eq_true] at h
+            rw [Accepts] at ha
+            by_cases hif : Accepts ifA v
+            · cases ht : thenA with
+              | none => rw [ht] at h; exact ihSub ifA _ h.1 v hif
+              | some t => rw [ht] at h; exact ihSub t _ h.1 v (ha.1 hif t ht)
+            · cases he : elseA with
+              | none => rw [he] at h; exact ihSub (.not ifA) _ h.2 v (by rw [Accepts]; exact hif)
+              | some e => rw [he] at h; exact ihSub e _ h.2 v (ha.2 hif e he)
+          | atom b1 m1 e1 p1 i1 u1 c1 pr1 r1 a1 min1 max1 pn1 dr1 ds1 =>
+            have ha_orig := ha
+            rw [Accepts] at ha ⊢
+            obtain ⟨h1s, h1m, h1e, h1arr, h1obj⟩ := ha
+            dsimp only at h
+            simp only [Bool.and_eq_true] at h
+            obtain ⟨⟨⟨⟨hSc, hMu⟩, hEn⟩, hAr⟩, hOb⟩ := h
+            let objImp1 :=
+              !b1.types.obj || b1.enum.isSome || lenEmpty min1 max1 ||
+              (max1.elim false fun m => decide (m < r1.eraseDups.length)) ||
+              r1.any (fun k => schemaEmptyF fuel (atomPropSchema pr1 a1 k))
+            have hNoObj : objImp1 = true → ∀ kvs, v ≠ .obj kvs := by
+              intro himp kvs hkv
+              subst hkv
+              obtain ⟨hreq, hprops, hadd, hlen, _, _, _⟩ := h1obj kvs rfl
+              simp only [objImp1, Bool.or_eq_true] at himp
+              rcases himp with ((((hno | henum) | hlemp) | hmaxr) | hreqe)
+              · have := h1s.1; simp [JVal.kind, Kinds.allows] at this; simp [this] at hno
+              · cases he : b1.enum with
+                | none => rw [he] at henum; cases henum
+                | some es =>
+                  obtain ⟨p, _, hp⟩ := h1s.2.2.2.2 es he
+                  cases p <;> simp [Prim.toJVal] at hp
+              · exact (lenEmpty_iff min1 max1).1 hlemp ⟨_, hlen⟩
+              · cases hmp : max1 with
+                | none => simp [hmp] at hmaxr
+                | some m =>
+                  simp only [hmp, Option.elim, decide_eq_true_eq] at hmaxr
+                  have h1 := hlen.2 m hmp
+                  have h2 := required_le_eraseDups_keys hreq
+                  omega
+              · rw [List.any_eq_true] at hreqe
+                obtain ⟨k, hk, hemp⟩ := hreqe
+                obtain ⟨x, hx⟩ := hreq k hk
+                have hacc : Accepts (atomPropSchema pr1 a1 k) x := by
+                  unfold atomPropSchema
+                  cases hp : pr1.lookup k with
+                  | some s => exact hprops k x hx s hp
+                  | none =>
+                    cases had : a1 with
+                    | some s => exact hadd k x hx hp s had
+                    | none => exact accepts_top x
+                exact ihEmpty _ hemp x hacc
+            refine ⟨?_, ?_, ?_, ?_, ?_⟩
+            · cases himp : objImp1 with
+              | true =>
+                change (if objImp1 = true then scalarSub b1.withoutObj b2 else scalarSub b1 b2) = true at hSc
+                rw [himp] at hSc; simp only [ite_true] at hSc
+                exact scalarSub_sound hSc (scalarAccepts_withoutObj h1s (hNoObj himp))
+              | false =>
+                change (if objImp1 = true then scalarSub b1.withoutObj b2 else scalarSub b1 b2) = true at hSc
+                rw [himp] at hSc; simp only [Bool.false_eq_true, ite_false] at hSc
+                exact scalarSub_sound hSc h1s
+            · intro q hq; subst hq
+              exact multipleOfSub_sound hMu h1s (h1m q rfl)
+            · intro es2 hes2
+              rw [hes2] at hEn
+              cases he1 : e1 with
+              | none => simp [he1] at hEn
+              | some es1 =>
+                rw [he1] at hEn
+                rw [List.all_eq_true] at hEn
+                obtain ⟨e1v, he1m, hve1⟩ := h1e es1 he1
+                have := hEn e1v he1m
+                rw [List.any_eq_true] at this
+                obtain ⟨e2v, he2m, heq⟩ := this
+                exact ⟨e2v, he2m, jsonEq_trans _ _ _ hve1 ((jsonEqB_iff e1v e2v).1 heq)⟩
+            · intro xs hxs; subst hxs
+              obtain ⟨h1p, h1i, h1u, h1c⟩ := h1arr xs rfl
+              split at hAr
+              · rename_i hae
+                simp only [Bool.or_eq_true] at hae
+                rcases hae with (hna | henum) | hlemp
+                · have := h1s.1; simp [JVal.kind, Kinds.allows] at this; simp [this] at hna
+                · cases he : b1.enum with
+                  | none => simp [he] at henum
+                  | some es =>
+                    obtain ⟨p, _, hp⟩ := h1s.2.2.2.2 es he
+                    cases p <;> simp [Prim.toJVal] at hp
+                · exact False.elim ((lenEmpty_iff b1.minItems b1.maxItems).1 hlemp ⟨xs.length, h1s.2.2.2.1 xs rfl⟩)
+              · simp only [Bool.and_eq_true] at hAr
+                obtain ⟨⟨⟨hPref, hItems⟩, hUniq⟩, hCont⟩ := hAr
+                refine ⟨?_, ?_, ?_, ?_⟩
+                · intro idx s2 hs2 x hx
+                  rw [List.all_eq_true] at hPref
+                  have hlt : idx < max p1.length p2.length := by
+                    have : idx < p2.length := by
+                      cases Nat.lt_or_ge idx p2.length with
+                      | inl h => exact h
+                      | inr h => rw [List.getElem?_eq_none h] at hs2; cases hs2
                     omega
-                  · intro m hm; rw [hah] at hm; cases hm; omega
-                have hmb := h (.arr (List.replicate am .null))
-                  ⟨by simp [JVal.kind, Kinds.allows, ha], by simp, by simp,
-                   by intro _ h'; cases h'; simpa using ham_ok, by simp [hae]⟩
-                have := (hmb.2.2.2.1 _ rfl).2 bm hbh
-                simpa using this
-        · simp
-    · -- obj
-      rw [Bool.or_eq_true, Bool.not_eq_true', Bool.and_eq_true, Option.isNone_iff_eq_none]
-      cases ho : a.types.obj
-      · left; rfl
-      · right
-        have hob := h (.obj []) ⟨by simp [JVal.kind, Kinds.allows, ho], by simp, by simp, by simp,
-          by simp [hae]⟩
-        refine ⟨?_, by simpa [JVal.kind, Kinds.allows] using hob.1⟩
-        cases hbe : b.enum with
-        | none => rfl
-        | some es =>
-          obtain ⟨p, _, hp⟩ := hob.2.2.2.2 es hbe
-          cases p <;> simp [Prim.toJVal] at hp
+                  have hsub := hPref idx (List.mem_range.2 hlt)
+                  have hacc1 : Accepts (atomElemSchema p1 i1 idx) x := by
+                    unfold atomElemSchema
+                    cases hp1 : p1[idx]? with
+                    | some s1 => simp [Option.orElse]; exact h1p idx s1 hp1 x hx
+                    | none =>
+                      have hge : p1.length ≤ idx := by
+                        cases Nat.lt_or_ge idx p1.length with
+                        | inr h => exact h
+                        | inl h => rw [List.getElem?_eq_getElem h] at hp1; cases hp1
+                      cases hi1 : i1 with
+                      | some s1 => simp [Option.orElse]; exact h1i s1 hi1 idx x hge hx
+                      | none => simp [Option.orElse]; exact accepts_top x
+                  have h2 := ihSub _ _ hsub x hacc1
+                  simpa [atomElemSchema, hs2, Option.orElse] using h2
+                · intro s2 hs2 idx x hge hx
+                  rw [hs2] at hItems
+                  by_cases hlt1 : idx < p1.length
+                  · rw [List.all_eq_true] at hPref
+                    have hsub := hPref idx (List.mem_range.2 (by omega))
+                    have hge2 : p2[idx]? = none := List.getElem?_eq_none hge
+                    have hacc1 : Accepts (atomElemSchema p1 i1 idx) x := by
+                      unfold atomElemSchema
+                      rw [List.getElem?_eq_getElem hlt1]
+                      simp only [Option.orElse, Option.getD_some]
+                      exact h1p idx p1[idx] (List.getElem?_eq_getElem hlt1) x hx
+                    have h2 := ihSub _ _ hsub x hacc1
+                    simpa [atomElemSchema, hge2, hs2, Option.orElse] using h2
+                  · have hge1 : p1.length ≤ idx := by omega
+                    have hacc1 : Accepts (i1.getD Schema.top) x := by
+                      cases hi1 : i1 with
+                      | none => exact accepts_top x
+                      | some s1 => exact h1i s1 hi1 idx x hge1 hx
+                    exact ihSub _ s2 hItems x hacc1
+                · intro hu2
+                  rw [hu2] at hUniq
+                  simp only [Bool.not_true, Bool.false_or, Bool.or_eq_true] at hUniq
+                  rcases hUniq with hu1 | hmax1
+                  · exact h1u hu1
+                  · cases hm1 : b1.maxItems with
+                    | none => simp [hm1] at hmax1
+                    | some m =>
+                      simp only [hm1, decide_eq_true_eq] at hmax1
+                      have := (h1s.2.2.2.1 xs rfl).2 m hm1
+                      exact allUniqueJson_of_length_le_one (by omega)
+                · intro bc blo bhi hc2
+                  rw [hc2] at hCont
+                  cases hc1 : c1 with
+                  | none =>
+                    rw [hc1] at hCont
+                    simp only [Bool.and_eq_true, decide_eq_true_eq, Option.isNone_iff_eq_none] at hCont
+                    obtain ⟨n, hn⟩ := countSat_exists_accepts bc xs
+                    refine ⟨n, hn, ?_, ?_⟩
+                    · intro m hm; cases hm; omega
+                    · intro m hm; rw [hCont.2] at hm; cases hm
+                  | some p =>
+                    obtain ⟨ac, alo, ahi⟩ := p
+                    rw [hc1] at hCont
+                    obtain ⟨n1, hn1, hlen1⟩ := h1c ac alo ahi hc1
+                    obtain ⟨n2, hn2⟩ := countSat_exists_accepts bc xs
+                    cases hbhi : bhi with
+                    | none =>
+                      simp only [hbhi, Option.isNone_none, ite_true, Bool.and_eq_true, decide_eq_true_eq] at hCont
+                      have hle : n1 ≤ n2 := countSat_mono (fun x _ hx => ihSub ac bc hCont.2 x hx) hn1 hn2
+                      have hlo1 := hlen1.1 alo rfl
+                      refine ⟨n2, hn2, ?_, ?_⟩
+                      · intro m hm; cases hm; omega
+                      · intro m hm; cases hm
+                    | some bhm =>
+                      simp only [hbhi, Option.isNone_some, Bool.false_eq_true, ite_false,
+                        Bool.and_eq_true, decide_eq_true_eq] at hCont
+                      obtain ⟨⟨⟨hsub12, hsub21⟩, hlo⟩, hhi⟩ := hCont
+                      have heq : n1 = n2 := by
+                        have hle1 := countSat_mono (fun x _ hx => ihSub ac bc hsub12 x hx) hn1 hn2
+                        have hle2 := countSat_mono (fun x _ hx => ihSub bc ac hsub21 x hx) hn2 hn1
+                        omega
+                      subst heq
+                      refine ⟨n1, hn2, ?_, ?_⟩
+                      · intro m hm; cases hm; have := hlen1.1 alo rfl; omega
+                      · intro m hm
+                        cases hm
+                        cases hahi : ahi with
+                        | none => rw [hahi] at hhi; simp [lenHiSub] at hhi
+                        | some ahm =>
+                          rw [hahi] at hhi; simp [lenHiSub] at hhi
+                          have := hlen1.2 ahm hahi; omega
+            · intro kvs hkvs; subst hkvs
+              obtain ⟨h1r, h1p, h1a, h1len, h1pn, h1dr, h1ds⟩ := h1obj kvs rfl
+              cases himp : objImp1 with
+              | true => exact False.elim (hNoObj himp kvs rfl)
+              | false =>
+                change (if objImp1 = true then true else _) = true at hOb
+                rw [himp] at hOb; simp only [Bool.false_eq_true, ite_false, Bool.and_eq_true] at hOb
+                obtain ⟨⟨⟨⟨⟨⟨⟨hReq, hProps⟩, hAdd⟩, hMinP⟩, hMaxP⟩, hPnames⟩, hDepReq⟩, hDepSch⟩ := hOb
+                refine ⟨?_, ?_, ?_, ?_, ?_, ?_, ?_⟩
+                · intro k hk
+                  rw [List.all_eq_true] at hReq
+                  exact h1r k (List.contains_iff_mem.1 (hReq k hk))
+                · intro k x hkx s2 hs2
+                  rw [List.all_eq_true] at hProps
+                  have hkmem : k ∈ (pr1.map Prod.fst ++ pr2.map Prod.fst).eraseDups := by
+                    rw [List.mem_eraseDups]
+                    apply List.mem_append_right
+                    exact (lookup_isSome_iff_mem_map_fst pr2 k).1 (by simp [hs2])
+                  have hsub := hProps k hkmem
+                  have hacc1 : Accepts (atomPropSchema pr1 a1 k) x := by
+                    unfold atomPropSchema
+                    cases hp1 : pr1.lookup k with
+                    | some s1 => simp [Option.orElse]; exact h1p k x hkx s1 hp1
+                    | none =>
+                      cases ha1 : a1 with
+                      | some s1 => simp [Option.orElse]; exact h1a k x hkx hp1 s1 ha1
+                      | none => simp [Option.orElse]; exact accepts_top x
+                  have h2 := ihSub _ _ hsub x hacc1
+                  simpa [atomPropSchema, hs2, Option.orElse] using h2
+                · intro k x hkx hnone2 s2 hs2
+                  cases hp1 : pr1.lookup k with
+                  | some s1 =>
+                    rw [List.all_eq_true] at hProps
+                    have hkmem : k ∈ (pr1.map Prod.fst ++ pr2.map Prod.fst).eraseDups := by
+                      rw [List.mem_eraseDups]
+                      apply List.mem_append_left
+                      exact (lookup_isSome_iff_mem_map_fst pr1 k).1 (by simp [hp1])
+                    have hsub := hProps k hkmem
+                    have hacc1 : Accepts (atomPropSchema pr1 a1 k) x := by
+                      simpa [atomPropSchema, hp1, Option.orElse] using h1p k x hkx s1 hp1
+                    have h2 := ihSub _ _ hsub x hacc1
+                    simpa [atomPropSchema, hnone2, hs2, Option.orElse] using h2
+                  | none =>
+                    rw [hs2] at hAdd
+                    have hacc1 : Accepts (a1.getD Schema.top) x := by
+                      cases ha1 : a1 with
+                      | none => exact accepts_top x
+                      | some s1 => exact h1a k x hkx hp1 s1 ha1
+                    exact ihSub _ s2 hAdd x hacc1
+                · constructor
+                  · intro m hm
+                    rw [hm] at hMinP
+                    simp only [decide_eq_true_eq] at hMinP
+                    have hreqLen := required_le_eraseDups_keys h1r
+                    cases hmin1 : min1 with
+                    | none => simp [hmin1] at hMinP; omega
+                    | some m1' =>
+                      simp [hmin1] at hMinP
+                      have := h1len.1 m1' hmin1
+                      omega
+                  · intro m hm
+                    cases hmax1 : max1 with
+                    | none => rw [hmax1, hm] at hMaxP; simp [lenHiSub] at hMaxP
+                    | some m1' =>
+                      rw [hmax1, hm] at hMaxP; simp [lenHiSub] at hMaxP
+                      have := h1len.2 m1' hmax1
+                      omega
+                · intro bp hbp k x hkx
+                  rw [hbp] at hPnames
+                  cases hpn1 : pn1 with
+                  | some ap =>
+                    rw [hpn1] at hPnames
+                    exact ihSub ap bp hPnames (.str k) (h1pn ap hpn1 k x hkx)
+                  | none =>
+                    rw [hpn1] at hPnames
+                    have hstr : Accepts (Schema.mkAtom { types := { Kinds.none with str := true } }) (.str k) := by
+                      rw [Schema.mkAtom, Accepts]
+                      refine ⟨⟨by simp [JVal.kind, Kinds.allows],
+                        by simp, by intro _ _; exact ⟨by simp, by simp⟩, by simp, by simp⟩,
+                        by simp, by simp, by simp, by simp⟩
+                    exact ihSub _ bp hPnames (.str k) hstr
+                · intro k brs hmem hpres r hr
+                  rw [List.all_eq_true] at hDepReq
+                  have hv := hDepReq (k, brs) hmem
+                  simp only [Bool.or_eq_true, List.all_eq_true, List.any_eq_true, Bool.and_eq_true,
+                    beq_iff_eq] at hv
+                  rcases hv with hall | ⟨⟨k', ars⟩, hm1, hk', hcov⟩
+                  · exact h1r r (List.contains_iff_mem.1 (hall r hr))
+                  · cases hk'
+                    exact h1dr k' ars hm1 hpres r (List.contains_iff_mem.1 (hcov r hr))
+                · intro k bds hmem hpres
+                  rw [List.all_eq_true] at hDepSch
+                  have hv := hDepSch (k, bds) hmem
+                  simp only [Bool.or_eq_true, List.any_eq_true, Bool.and_eq_true, beq_iff_eq] at hv
+                  rcases hv with hsubAll | ⟨⟨k', ads⟩, hm1, hk', hsub⟩
+                  · exact ihSub _ bds hsubAll (.obj kvs) ha_orig
+                  · cases hk'
+                    exact ihSub ads bds hsub (.obj kvs) (h1ds k' ads hm1 hpres)
+    ⟨hEmpty, hDisj, hSub⟩
+
+/-- Soundness of `subsumes`: if `subsumes a b = true`, every value accepted by `a`
+is accepted by `b`. -/
+theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b :=
+  (subsumesF_sound_all (a.nodeCount + b.nodeCount + 32)).2.2 a b h
 
 end SchemaFits
