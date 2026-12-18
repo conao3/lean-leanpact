@@ -1,0 +1,9 @@
+# Replace the example origin in both files. Keep the proxy on this host.
+schemas.example.org {
+    request_body {
+        max_size 64KB
+    }
+    reverse_proxy 127.0.0.1:8765 {
+        header_up Host {http.request.host}
+    }
+}

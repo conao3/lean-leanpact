@@ -1,0 +1,111 @@
+// Real Chromium smoke test. No Playwright install, debugging port, or external site.
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { once } from "node:events";
+import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { createInterface } from "node:readline";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { setTimeout as pause } from "node:timers/promises";
+
+const [binary, shot] = process.argv.slice(2);
+if (!binary) throw Error("Usage: node playground/test-browser.mjs BINARY [DESKTOP_SCREENSHOT.png]");
+const root = fileURLToPath(new URL(".", import.meta.url));
+const tmp = await mkdtemp(join(tmpdir(), "sf-chrome-"));
+const dir = await open(tmp);
+// Chromium uses pathname sockets (~108 bytes on Linux). The short alias still
+// points into our own scratch directory, even inside a deeply nested checkout.
+const chromeTmp = process.platform === "linux" && tmp.length > 45 ? "/proc/" + process.pid + "/fd/" + dir.fd : tmp;
+let server, chrome, sequence = 0, sessionId, wire = "";
+const pending = new Map();
+function call(method, params = {}, sid = sessionId) {
+  const id = ++sequence;
+  return new Promise((ok, no) => {
+    const timer = setTimeout(() => { pending.delete(id); no(Error(method + " timed out")); }, 12500);
+    pending.set(id, msg => { clearTimeout(timer); if (msg.error) no(Error(JSON.stringify(msg.error))); else ok(msg.result); });
+    chrome.stdio[3].write(JSON.stringify({id, method, params, sessionId:sid}) + "\0");
+  });
+}
+async function evaluate(expression) {
+  const r = await call("Runtime.evaluate", {expression, returnByValue:true, awaitPromise:true});
+  if (r.exceptionDetails) throw Error(r.exceptionDetails.exception?.description || r.exceptionDetails.text);
+  return r.result.value;
+}
+async function waitFor(expr) {
+  const deadline = Date.now() + 12000;
+  while (Date.now() < deadline) { if (await evaluate(expr)) return; await pause(60); }
+  throw Error("Not visible: " + expr + " | " + await evaluate("document.body.innerText.slice(-1000)"));
+}
+async function expect(state) {
+  await waitFor("document.querySelector('#result')?.dataset.state === " + JSON.stringify(state));
+}
+async function stop(child) {
+  if (!child || child.exitCode !== null || child.signalCode !== null) return;
+  const exited = once(child, "exit");
+  child.kill("SIGTERM");
+  await exited;
+}
+try {
+  server = spawn("python3", ["-B",join(root,"server.py"),"--bin",resolve(binary),"--port","0"],
+    {stdio:["ignore","pipe","inherit"],env:{...process.env,TMPDIR:tmp}});
+  const rows = createInterface({input:server.stdout});
+  const [line] = await once(rows,"line");
+  rows.close();
+  const url = line.match(/http:\/\/127\.0\.0\.1:\d+/)?.[0];
+  assert.ok(url, line);
+  chrome = spawn(process.env.CHROMIUM || "chromium",["--headless","--disable-gpu",
+    "--disable-background-networking","--disable-extensions","--disable-sync","--no-first-run",
+    "--no-default-browser-check","--disable-dev-shm-usage","--remote-debugging-pipe",
+    "--user-data-dir=" + join(tmp,"profile"), "about:blank"],
+    {stdio:["ignore","ignore","inherit","pipe","pipe"],env:{...process.env,
+      TMPDIR:chromeTmp, XDG_CACHE_HOME:join(tmp,"cache"),XDG_CONFIG_HOME:join(tmp,"config")}});
+  chrome.stdio[3].on("error", () => {});
+  chrome.stdio[4].on("error", () => {});
+  chrome.stdio[4].setEncoding("utf8").on("data", chunk => {
+    wire += chunk; let end;
+    while ((end = wire.indexOf("\0")) >= 0) {
+      const msg = JSON.parse(wire.slice(0,end)); wire = wire.slice(end + 1);
+      const done = pending.get(msg.id);
+      if (done) { pending.delete(msg.id); done(msg); }
+    }
+  });
+  const {targetId} = await call("Target.createTarget",{url:"about:blank"});
+  ({sessionId} = await call("Target.attachToTarget",{targetId,flatten:true}));
+  await call("Emulation.setDeviceMetricsOverride",{width:1280,height:980,deviceScaleFactor:1,mobile:false});
+  if (shot) await call("Emulation.setScrollbarsHidden", {hidden: true});
+  await call("Page.navigate",{url});
+  await expect("incompatible");
+  const get = id => evaluate("document.getElementById(" + JSON.stringify(id) + ").textContent");
+  const click = id => evaluate("document.getElementById(" + JSON.stringify(id) + ").click()");
+  const choose = value => evaluate("preset.value=" + JSON.stringify(value) + ";preset.dispatchEvent(new Event('change'))");
+  assert.deepEqual(JSON.parse(await get("code")), {nickname:null});
+  assert.ok((await get("details")).includes("/properties/nickname/type"));
+  assert.ok((await get("reason")).includes("optional"));
+  assert.ok(await evaluate("document.querySelectorAll('#code span').length > 0"));
+  if (shot) await writeFile(shot,Buffer.from((await call("Page.captureScreenshot",{format:"png"})).data,"base64"));
+  await click("copy"); await waitFor("copy.textContent === 'Copied' || copy.textContent.includes('Ctrl/Cmd')");
+  await click("clear"); await expect("waiting");
+  assert.ok(await evaluate("witness.hidden && copy.hidden && !code.textContent"));
+  await choose("age"); await expect("incompatible"); assert.equal(JSON.parse(await get("code")).age,17);
+  assert.ok((await get("details")).includes("/properties/age/minimum"));
+  await click("swap"); await expect("compatible");
+  assert.ok(await evaluate("details.hidden && witness.hidden"));
+  await choose("unknown"); await expect("unknown");
+  await waitFor("!unsupported.hidden");
+  await choose("widen"); await expect("compatible");
+  await click("live"); // explicitly test manual mode and the keyboard shortcut
+  await evaluate("old.value='{';old.dispatchEvent(new Event('input'))"); await expect("waiting");
+  await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",modifiers:2,windowsVirtualKeyCode:13});
+  await expect("error");
+  await evaluate("old.value='{\"const\":9007199254740993123456789}';document.getElementById('new').value='false';old.dispatchEvent(new Event('input'))");
+  await click("run"); await expect("incompatible");
+  assert.equal(await get("code"),"9007199254740993123456789");
+  await call("Emulation.setDeviceMetricsOverride",{width:375,height:780,deviceScaleFactor:1,mobile:true});
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
+  assert.ok(await evaluate("document.querySelector('#new').getBoundingClientRect().top > document.querySelector('#old').getBoundingClientRect().bottom"));
+  console.log("Chromium: native verdict, presets, swap, clear/copy, keyboard, exact numbers and mobile layout passed.");
+} finally {
+  await stop(chrome); await stop(server); await dir.close();
+  await rm(tmp,{recursive:true,force:true}); // Only the private directory returned by mkdtemp.
+}

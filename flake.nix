@@ -68,6 +68,13 @@
         in
         {
           packages.default = schemafits;
+          packages.playground = pkgs.writeShellApplication {
+            name = "schemafits-playground";
+            text = ''
+              exec ${pkgs.python3}/bin/python3 -I ${./playground}/server.py \
+                --bin ${schemafits}/bin/schemafits "$@"
+            '';
+          };
 
           apps.default = {
             type = "app";
@@ -84,6 +91,7 @@
             packages = [
               pkgs.lean4
               pkgs.gnumake
+              pkgs.nodejs_24
               pkgs.git
               python
               inputs.leankeel.packages.${system}.default

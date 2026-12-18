@@ -19,6 +19,11 @@ cli-test: build
 	python3 -I scripts/check_witness.py $(BIN)
 	python3 -I scripts/check_diagnostic.py $(BIN)
 	python3 -I scripts/check_openapi.py $(BIN)
+	python3 -I scripts/check_playground.py $(BIN)
+
+.PHONY: browser-test
+browser-test: build
+	node playground/test-browser.mjs $(BIN)
 
 # Pinned official JSON Schema Test Suite (Draft 2020-12) validation.
 suite-test: build
