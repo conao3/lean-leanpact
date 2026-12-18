@@ -4,7 +4,7 @@ the schemafits CLI in TWO independent modes:
 
 1. Subsumption mode (`schemafits check --json {"const": instance} schema`):
    - Enforces exact suite size (1,190), `unknown_subsumption == 0`,
-     minimum decisive count (>= 1,077), `failed == 0`, and `errors == 0`.
+     minimum decisive count (== 1,190), `failed == 0`, and `errors == 0`.
    - Validates returned JSON structure, exit status, and counterexample
      equality / rejection on every case.
 2. Direct translator + validator mode (`schemafits validate --json schema instance`):

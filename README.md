@@ -73,7 +73,7 @@ $ echo $?
 
 $ nix run . -- check examples/unsupported-regex.json examples/user-v1.json
 unknown: a schema uses keywords outside the supported subset
-unsupported in old: #/pattern (regex outside verified subset)
+unsupported in old: #/properties/email/pattern (regex outside verified subset)
 $ echo $?
 2
 ```
@@ -98,15 +98,15 @@ $ nix run . -- check --json examples/age-17.json examples/age-18.json
 $ nix run . -- check --json examples/unevaluated.json examples/user-v1.json
 {"counterexample":{},"message":"the old schema accepts this instance but the new schema rejects it","result":"incompatible"}
 $ nix run . -- check --json examples/unsupported-regex.json examples/user-v1.json
-{"message":"a schema uses keywords outside the supported subset","result":"unknown","unsupported":{"new":[],"old":["#/pattern (regex outside verified subset)"]}}
+{"message":"a schema uses keywords outside the supported subset","result":"unknown","unsupported":{"new":[],"old":["#/properties/email/pattern (regex outside verified subset)"]}}
 ```
 
-| Exit | `result`       | Meaning                                                                  |
-| ---- | -------------- | ------------------------------------------------------------------------ |
-| 0    | `compatible`   | Proved: every instance of OLD is an instance of NEW                      |
-| 1    | `incompatible` | `counterexample` is accepted by OLD and rejected by NEW                  |
-| 2    | `unknown`      | Unsupported keywords (listed as JSON Pointers), or no verdict was found  |
-| 3    | `error`        | Bad arguments, unreadable file, invalid JSON, or an invalid schema       |
+| Exit | JSON `result`  | `check OLD NEW` meaning                                                 | `validate SCHEMA INSTANCE` meaning                                      |
+| ---- | -------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
+| 0    | `compatible`   | Proved: every instance of OLD is an instance of NEW                     | Valid: INSTANCE is accepted by SCHEMA (`"instance is valid under the schema"`) |
+| 1    | `incompatible` | `counterexample` is accepted by OLD and rejected by NEW                 | Invalid: INSTANCE is rejected by SCHEMA (no `counterexample` field)     |
+| 2    | `unknown`      | Unsupported keywords (JSON Pointers), resource limit, or no verdict     | Unsupported keywords (JSON Pointers) or resource limit                  |
+| 3    | `error`        | Bad arguments, unreadable file, invalid JSON, or an invalid schema      | Bad arguments, unreadable file, invalid JSON, or an invalid schema      |
 
 Input errors (exit 3) are kept apart from `unknown` (exit 2), so a CI job can
 fail on broken input while treating `unknown` as a warning or a failure, as it
@@ -286,7 +286,7 @@ mode (`schemafits check`) and direct translator+validator mode
 and zero `check` vs `validate` mismatches: **1,190 / 1,190** decisive passes,
 **0** `unknown_unsupported`, **0** `unknown_subsumption`, and **0** wrong
 answers or errors in both modes.
-[`Tests.lean`](Tests.lean) adds 148 parser, semantics, and verdict cases,
+[`Tests.lean`](Tests.lean) adds 151 parser, semantics, and verdict cases,
 including boundary, ECMA-262 regex, Unicode `\p{Letter}`, `$id`/`$ref`/`$anchor`/
 `$dynamicRef`/`$dynamicAnchor`, productive vs nonproductive recursion,
 `unevaluated*` composition, `Accepts_jsonEq` key-order invariance,

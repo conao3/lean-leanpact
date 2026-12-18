@@ -541,7 +541,19 @@ def cases : List Case := [
   { name := "unsupported Unicode category \\p{Number} stays unknown",
     old := "{\"const\":\"123\"}",
     new := "{\"type\":\"string\",\"pattern\":\"^\\\\p{Number}+$\"}",
-    status := .unknown }
+    status := .unknown },
+  { name := "invalid child schema at depth 0 is error (items)",
+    old := "{\"const\":1}",
+    new := "{\"items\":{\"type\":\"bad\"}}",
+    status := .error },
+  { name := "invalid child schema in $defs at depth 0 is error",
+    old := "{\"const\":1}",
+    new := "{\"$defs\":{\"bad\":{\"type\":\"bad\"}}}",
+    status := .error },
+  { name := "invalid child schema in definitions at depth 0 is error",
+    old := "{\"const\":1}",
+    new := "{\"definitions\":{\"bad\":{\"type\":\"bad\"}}}",
+    status := .error }
 ]
 
 def runCase (c : Case) : IO Bool := do

@@ -11,12 +11,15 @@ Schema 2020-12 documents onto them faithfully. The CLI tests and the
 cross-check against an independent validator exercise this boundary.
 
 The translation is conservative: any keyword or feature it does not understand
-(such as `$dynamicRef`/`$dynamicAnchor`, unsupported ECMA-262 regex constructs
-like lookaround or backreferences, external remote `$ref`, cyclic `$ref`, `$ref`
-crossing nested `$id` resource boundaries, or depth/expansion-budget limits) is
-reported as unsupported, and the CLI then answers `unknown` (exit code 2)
-instead of silently ignoring it. Malformed JSON Schema syntax is reported as an
-error (exit code 3).
+(such as draft-07 tuple `items` arrays, non-2020-12 `$schema`, unsupported
+ECMA-262 regex constructs like lookaround, backreferences, or Unicode categories
+outside `General_Category=Letter`, external remote `$ref` absent from both the
+document and any explicit offline `--registry`, nonproductive cyclic
+`$ref`/`$dynamicRef`, productive recursive `$ref`/`$dynamicRef` when not
+specialized at a finite instance depth, `$ref` crossing nested `$id` resource
+boundaries, or depth/expansion-budget limits) is reported as unsupported, and
+the CLI then answers `unknown` (exit code 2) instead of silently ignoring it.
+Malformed JSON Schema syntax is reported as an error (exit code 3).
 -/
 
 open Lean
@@ -630,7 +633,8 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
     (dynScope : List DynScopeEntry)
     (resourceRoot : Json) (resourceBaseUri : String) (resourcePath : String)
     (skipOwnId : Bool) (instanceDepth? : Option Nat)
-    (visiting : List (String × String)) (path : String) (j : Json) :
+    (visiting : List (String × String)) (path : String) (j : Json)
+    (syntaxOnly : Bool := false) :
     P Schema := do
   let st ← get
   if st.budget == 0 then
@@ -750,48 +754,60 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
                   pure (some rs)
 
       -- Check `$ref` and `$dynamicRef`; in JSON Schema 2020-12 sibling keywords apply alongside both.
+      -- During `syntaxOnly` preflight we only validate that `$ref`/`$dynamicRef` are strings without
+      -- expanding references (avoiding cycles and external-ref lookups while validating all syntax).
       let mut refSchema : Option Schema := none
       match kvs.get? "$ref" with
       | none => pure ()
       | some (.str refStr) =>
-        refSchema ← resolveRef false "$ref" refStr
+        if !syntaxOnly then
+          refSchema ← resolveRef false "$ref" refStr
       | some _ => throw s!"{path}/$ref: expected a string"
 
       let mut dynRefSchema : Option Schema := none
       match kvs.get? "$dynamicRef" with
       | none => pure ()
       | some (.str refStr) =>
-        dynRefSchema ← resolveRef true "$dynamicRef" refStr
+        if !syntaxOnly then
+          dynRefSchema ← resolveRef true "$dynamicRef" refStr
       | some _ => throw s!"{path}/$dynamicRef: expected a string"
 
       -- Same-value recursive descent (does not decrease instance depth).
       let recSame (subPath : String) (subJ : Json) : P Schema :=
         parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-          false instanceDepth? visiting subPath subJ
+          false instanceDepth? visiting subPath subJ syntaxOnly
 
       -- Strictly-smaller-child recursive descent (decreases instance depth when specialized;
       -- clears `visiting` on productive depth decrease, and returns `Schema.top` at depth 0
       -- since no JSON value of depth 0 has any object properties or array elements).
       let recChild (subPath : String) (subJ : Json) : P Schema :=
-        match instanceDepth? with
-        | some 0 => pure Schema.top
-        | some (d + 1) =>
+        if syntaxOnly then
           parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-            false (some d) [] subPath subJ
-        | none =>
-          parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-            false none visiting subPath subJ
+            false none visiting subPath subJ true
+        else
+          match instanceDepth? with
+          | some 0 => pure Schema.top
+          | some (d + 1) =>
+            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+              false (some d) [] subPath subJ false
+          | none =>
+            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+              false none visiting subPath subJ false
 
       -- Property-name recursive descent (keys are always strings, i.e. depth 0).
       let recPropName (subPath : String) (subJ : Json) : P Schema :=
-        match instanceDepth? with
-        | some 0 => pure Schema.top
-        | some (_ + 1) =>
+        if syntaxOnly then
           parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-            false (some 0) [] subPath subJ
-        | none =>
-          parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
-            false none visiting subPath subJ
+            false none visiting subPath subJ true
+        else
+          match instanceDepth? with
+          | some 0 => pure Schema.top
+          | some (_ + 1) =>
+            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+              false (some 0) [] subPath subJ false
+          | none =>
+            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+              false none visiting subPath subJ false
 
       let mut types : Kinds := {}
       let mut lower : Option Bound := none
@@ -830,6 +846,14 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
         let p := s!"{path}/{escapeToken k}"
         match k with
         | "$ref" | "$dynamicRef" | "$id" => pure ()
+        | "$defs" | "definitions" =>
+          if syntaxOnly then
+            match v with
+            | .obj ds =>
+              for (dk, dv) in ds.toList do
+                let _ ← recSame s!"{p}/{escapeToken dk}" dv
+            | _ => throw s!"{p}: expected an object"
+          else pure ()
         | "$anchor" | "$dynamicAnchor" =>
           match v with
           | .str _ => pure ()
@@ -1093,11 +1117,20 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
 
 /-- Parse a JSON Schema 2020-12 document with an optional offline URI-to-schema
 registry and optional instance-depth specialization for productive recursive
-references. Returns the schema together with any unsupported keyword paths. -/
+references. Runs a full unspecialized syntax preflight (including `$defs` and
+`definitions` children) first so malformed schemas always report an error
+independent of instance depth. Returns the schema together with any unsupported
+keyword paths. -/
 def parseSchemaWith (j : Json) (registry : List (String × Json) := [])
     (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
   let resources := buildResources j registry
-  let (s, st) ← (parseSchemaRec maxSchemaDepth resources [] j "" "#" false instanceDepth? [] "#" j).run {}
+  -- Preflight full unspecialized syntax (including `$defs`/`definitions` children
+  -- and any explicit registry schemas) so invalid schemas always return error
+  -- (exit 3) independent of `instanceDepth?`.
+  let _ ← (parseSchemaRec maxSchemaDepth resources [] j "" "#" false none [] "#" j true).run {}
+  for (regUri, regDoc) in registry do
+    let _ ← (parseSchemaRec maxSchemaDepth resources [] regDoc regUri s!"reg:{regUri}#" false none [] s!"reg:{regUri}#" regDoc true).run {}
+  let (s, st) ← (parseSchemaRec maxSchemaDepth resources [] j "" "#" false instanceDepth? [] "#" j false).run {}
   pure (s, st.unsupported)
 
 /-- Parse a standalone JSON Schema 2020-12 document (no external registry, no

@@ -58,9 +58,10 @@ where
       else
         go rest { acc with positional := acc.positional ++ [a] }
 
-def loadRegistryFile (path? : Option String) : IO (Except String (List (String × Lean.Json))) := do
+def loadRegistryFile (path? : Option String) :
+    IO (Except String (List (String × Lean.Json) × Array String)) := do
   match path? with
-  | none => pure (.ok [])
+  | none => pure (.ok ([], #[]))
   | some path =>
     match ← readText "registry" path with
     | .error e => pure (.error e)
@@ -69,25 +70,39 @@ def loadRegistryFile (path? : Option String) : IO (Except String (List (String �
 def runCheckFiles (asJson : Bool) (regPath? : Option String) (oldPath newPath : String) : IO UInt32 := do
   match ← loadRegistryFile regPath? with
   | .error e => emit asJson { status := .error, message := e }
-  | .ok reg =>
-    match ← readText "old" oldPath with
-    | .error e => emit asJson { status := .error, message := e }
-    | .ok oldText =>
-      match ← readText "new" newPath with
+  | .ok (reg, regUnsup) =>
+    if !regUnsup.isEmpty then
+      emit asJson {
+        status := .unknown
+        unsupportedOld := regUnsup
+        message := "registry exceeds resource limits"
+      }
+    else
+      match ← readText "old" oldPath with
       | .error e => emit asJson { status := .error, message := e }
-      | .ok newText => emit asJson (runCheckWith reg oldText newText)
+      | .ok oldText =>
+        match ← readText "new" newPath with
+        | .error e => emit asJson { status := .error, message := e }
+        | .ok newText => emit asJson (runCheckWith reg oldText newText)
 
 def runValidateFiles (asJson : Bool) (regPath? : Option String) (schemaPath instancePath : String) :
     IO UInt32 := do
   match ← loadRegistryFile regPath? with
   | .error e => emit asJson { status := .error, message := e }
-  | .ok reg =>
-    match ← readText "schema" schemaPath with
-    | .error e => emit asJson { status := .error, message := e }
-    | .ok schemaText =>
-      match ← readText "instance" instancePath with
+  | .ok (reg, regUnsup) =>
+    if !regUnsup.isEmpty then
+      emit asJson {
+        status := .unknown
+        unsupportedOld := regUnsup
+        message := "registry exceeds resource limits"
+      }
+    else
+      match ← readText "schema" schemaPath with
       | .error e => emit asJson { status := .error, message := e }
-      | .ok instanceText => emit asJson (runValidateWith reg schemaText instanceText)
+      | .ok schemaText =>
+        match ← readText "instance" instancePath with
+        | .error e => emit asJson { status := .error, message := e }
+        | .ok instanceText => emit asJson (runValidateWith reg schemaText instanceText)
 
 def main (args : List String) : IO UInt32 := do
   match args with

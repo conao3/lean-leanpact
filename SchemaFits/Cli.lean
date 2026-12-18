@@ -43,12 +43,28 @@ structure Outcome where
 /-- The maximum JSON nesting depth accepted. -/
 def maxDepth : Nat := 512
 
-/-- Parse an offline URI-to-schema registry JSON object (`{ "https://...": <schema>, ... }`). -/
-def parseRegistry (text : String) : Except String (List (String × Json)) := do
-  match Json.parse text with
-  | .error e => throw s!"registry: invalid JSON: {e}"
-  | .ok (.obj kvs) => pure kvs.toList
-  | .ok _ => throw "registry: expected a JSON object mapping URIs to schemas"
+/-- Parse an offline URI-to-schema registry JSON object (`{ "https://...": <schema>, ... }`).
+Guards extreme numeric exponents and excessive JSON nesting depth before/after
+`Json.parse`, reporting resource limits via the unsupported array (exit 2) while
+malformed JSON or non-object registries remain errors (exit 3). -/
+def parseRegistry (text : String) : Except String (List (String × Json) × Array String) := do
+  match JsonFront.sanitizeExtremeExponents text with
+  | some sanitized =>
+    match Json.parse sanitized with
+    | .ok (.obj _) =>
+      pure ([], #[s!"registry: # (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
+    | .ok _ => throw "registry: expected a JSON object mapping URIs to schemas"
+    | .error e => throw s!"registry: invalid JSON: {e}"
+  | none =>
+    let j ← match Json.parse text with
+      | .ok j => pure j
+      | .error e => throw s!"registry: invalid JSON: {e}"
+    if JsonFront.jsonDepthExceeded maxDepth j then
+      pure ([], #[s!"registry: # (JSON nesting depth exceeds limit {maxDepth})"])
+    else
+      match j with
+      | .obj kvs => pure (kvs.toList, #[])
+      | _ => throw "registry: expected a JSON object mapping URIs to schemas"
 
 /-- Parse one schema document with an optional offline URI-to-schema registry
 and optional instance-depth specialization. Resource limits (extreme numeric

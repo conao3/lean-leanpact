@@ -420,6 +420,47 @@ def check_errors(binary):
         code, stdout, _ = run(binary, "check", "--json", str(const1), str(unum))
         if code != 2 or json.loads(stdout)["result"] != "unknown":
             fail(f"unsupported \\p{{Number}} should be unknown: {stdout!r}")
+
+        # Depth-independent invalid schema syntax checks (child & $defs) for both check and validate
+        bad_items = td_p / "bad-items.json"
+        bad_items.write_text(json.dumps({"items": {"type": "bad"}}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(bad_items))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid child schema at depth 0 check should be error (3): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", str(bad_items), str(inst1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid child schema at depth 0 validate should be error (3): exit={code} {stdout!r}")
+
+        bad_defs = td_p / "bad-defs.json"
+        bad_defs.write_text(json.dumps({"$defs": {"broken": {"type": "bad"}}}))
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(bad_defs))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid $defs child check should be error (3): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", str(bad_defs), str(inst1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"invalid $defs child validate should be error (3): exit={code} {stdout!r}")
+
+        # --registry pre-parse guards for extreme exponents and excessive nesting depth
+        reg_exp = td_p / "reg-exp.json"
+        reg_exp.write_text('{"https://example.test/x":{"const":1e10001}}')
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_exp), str(const1), str(const1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"registry extreme exponent should be unknown (2): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", "--registry", str(reg_exp), str(const1), str(inst1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"registry extreme exponent validate should be unknown (2): exit={code} {stdout!r}")
+
+        reg_bad_exp = td_p / "reg-bad-exp.json"
+        reg_bad_exp.write_text('{"https://example.test/x":1e10001')
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_bad_exp), str(const1), str(const1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"malformed registry with extreme exponent should be error (3): exit={code} {stdout!r}")
+
+        reg_deep = td_p / "reg-deep.json"
+        reg_deep.write_text('{"https://example.test/x":' + '[' * 600 + ']' * 600 + '}')
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_deep), str(const1), str(const1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"registry excessive nesting should be unknown (2): exit={code} {stdout!r}")
     code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unsupported-regex.json"), ex)
     out = json.loads(stdout)
     if code != 2 or out["result"] != "unknown":
