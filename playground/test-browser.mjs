@@ -2,7 +2,7 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdtemp, open, rm, writeFile } from "node:fs/promises";
+import { mkdtemp, open, readFile, rm, writeFile } from "node:fs/promises";
 import { createInterface } from "node:readline";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -80,8 +80,9 @@ try {
     }
   });
   const {targetId} = await call("Target.createTarget",{url:"about:blank"});
+  await call("Browser.setDownloadBehavior", {behavior:"allow", downloadPath:tmp});
   ({sessionId} = await call("Target.attachToTarget",{targetId,flatten:true}));
-  await call("Emulation.setDeviceMetricsOverride",{width:1280,height:980,deviceScaleFactor:1,mobile:false});
+  await call("Emulation.setDeviceMetricsOverride",{width:1280,height:1040,deviceScaleFactor:1,mobile:false});
   if (shot) await call("Emulation.setScrollbarsHidden", {hidden: true});
   await call("Page.navigate",{url});
   await expect("incompatible");
@@ -103,6 +104,26 @@ try {
   await choose("unknown"); await expect("unknown");
   await waitFor("!unsupported.hidden");
   await choose("widen"); await expect("compatible");
+  const mode = name => evaluate("document.querySelector('button[data-mode=" + name + "]').click()");
+  await choose("minimum"); await expect("incompatible");
+  assert.equal(await get("code"), "7");
+  assert.match(await get("minimum"), /Proved minimum/);
+  await mode("diff"); await expect("incompatible");
+  assert.equal(await get("res-title"), "Values gained and lost");
+  assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#findings pre'), p=>p.textContent)"), ["10","21"]);
+  await choose("equal"); await expect("compatible"); assert.equal(await get("res-title"), "Equivalent");
+  await choose("widen"); await expect("incompatible"); assert.equal(await get("res-title"), "Widened");
+  await mode("openapi"); await expect("incompatible");
+  assert.match(await get("findings"), /POST \/pets/);
+  assert.equal(await evaluate("document.querySelector('#findings pre').textContent"), "null");
+  await choose("response"); await expect("incompatible");
+  await waitFor("findings.textContent.includes('pending')");
+  await choose("status"); await expect("incompatible");
+  assert.match(await get("findings"), /response/);
+  await mode("diff"); await expect("incompatible");
+  assert.equal(await get("res-title"), "Widened");
+  await mode("check"); await expect("incompatible");
+  assert.equal(await get("code"), "7");
   await click("live"); // explicitly test manual mode and the keyboard shortcut
   await evaluate("old.value='{';old.dispatchEvent(new Event('input'))"); await expect("waiting");
   await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",modifiers:2,windowsVirtualKeyCode:13});
@@ -113,7 +134,33 @@ try {
   await call("Emulation.setDeviceMetricsOverride",{width:375,height:780,deviceScaleFactor:1,mobile:true});
   assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
   assert.ok(await evaluate("document.querySelector('#new').getBoundingClientRect().top > document.querySelector('#old').getBoundingClientRect().bottom"));
-  console.log("Chromium: native verdict, presets, swap, clear/copy, keyboard, exact numbers and mobile layout passed.");
+  assert.ok(await evaluate("!save.hidden"));
+  await mode("diff"); await expect("waiting");
+  assert.ok(await evaluate("save.hidden && findings.hidden"));
+  await evaluate("old.value='{\"const\":9007199254740993123456789}';document.getElementById('new').value='false'");
+  await click("run"); await expect("incompatible");
+  assert.equal(await evaluate("document.querySelector('#findings pre').textContent"),"9007199254740993123456789");
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
+  await click("save");
+  const download = join(tmp, "schemafits-diff.json");
+  const deadline = Date.now() + 10000;
+  let report;
+  while (true) {
+    try { report = await readFile(download, "utf8"); break; }
+    catch (err) {
+      if (err.code !== "ENOENT" || Date.now() >= deadline) throw err;
+      await pause(75);
+    }
+  }
+  assert.equal(JSON.parse(report).change, "narrowed");
+  assert.match(report, /"counterexample"\s*:\s*9007199254740993123456789\s*[,}]/);
+  await mode("openapi"); await click("run"); await expect("incompatible");
+  assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
+  await mode("check");
+  await evaluate("const dt=new DataTransfer();dt.items.add(new File(['false'],'demo.json'));const inp=document.getElementById('old-file');inp.files=dt.files;inp.dispatchEvent(new Event('change'))");
+  await waitFor("old.value==='false'");
+  await click("run"); await expect("compatible");
+  console.log("Chromium: all modes, minima, file input, report download, JSON precision, keyboard and mobile layout passed.");
 } finally {
   await stop(chrome); await stop(server); await dir.close();
   // Chrome helpers can finish writing the profile after the main process exits.

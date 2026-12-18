@@ -42,7 +42,7 @@ request and points to `/properties/nickname/type`.
 [![Compare two editable schemas and inspect a breaking request](playground/preview.png)](docs/playground.md)
 
 Run `nix run github:conao3/lean-schemafits#playground` and open
-[the local playground](http://127.0.0.1:8765/). Try swapping the schemas.
+[the local playground](http://127.0.0.1:8765/). Try **Both directions** to see values gained and lost, or **OpenAPI** to compare operations.
 The browser calls the same native Lean checker as the CLI.
 
 Lean checks the soundness of the core verdicts and witnesses.
@@ -106,6 +106,33 @@ $ nix run . -- validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json
 $ nix run . -- check [--json] [--registry FILE] OLD.json NEW.json
 ```
 
+### See what changed in both directions
+
+```console
+$ nix run . -- diff examples/age-18.json examples/age-17.json
+widened: all old values still fit, and the new schema accepts more
+old → new: compatible
+new → old: incompatible
+  counterexample: {"age":17}
+  number is below the inclusive minimum (rejecting schema #/properties/age/minimum)
+```
+
+Use `check` to allow widening. Use `diff` to require equivalence. With
+`diff --json [--registry FILE] OLD NEW`, inspect `forward` (old to new),
+`reverse` (new to old), and `change`.
+
+| Change | Meaning | Exit |
+| --- | --- | --- |
+| `equivalent` | Both inclusions proved | 0 |
+| `widened` / `narrowed` | Strict inclusion proved, with a witness in the other direction | 1 |
+| `incomparable` | One value gained and another lost | 1 |
+| `different` | A witness proves a change while one direction remains open | 1 |
+| `unknown` | Neither a change nor equivalence established | 2 |
+| `error` | Invalid input | 3 |
+
+For example, changing the integer range 10–20 to 15–25 loses `10` and gains
+`21`. Both are certified minima. Try this in the playground under **Both directions**.
+
 ### Compare OpenAPI contracts
 
 ```sh
@@ -116,7 +143,9 @@ The example raises the minimum value of the `limit` query parameter on
 `POST /pets`. A client sending `0` would break. Requests must widen or stay
 the same. Responses must narrow or stay the same so existing clients can
 still read them. Use `--json` for findings by operation, direction and location.
-See [OpenAPI 3.1 support](docs/openapi.md) for the JSON and YAML subsets.
+You can also compare an OpenAPI 3.0 contract to a 3.1 contract. The
+[nullable example](docs/openapi.md#try-two-changes) shows a request that
+breaks when migrating a required body that accepts `null` to a plain string.
 
 ### Check a pull request
 
@@ -220,16 +249,10 @@ semantics it cannot prove. The following always return `unknown` (exit 2):
   local constraints widen. A finite search can suggest a concrete breaking
   instance, which must pass validation at its actual depth. Bounded unfolding
   never establishes general inclusion.
-* **Incomplete structural subsumption**: the flat scalar decision procedure is
-  proved complete (`scalarSub_complete`) under its `hstrEnum` premise (when
-  `a.enum = none`, `a` accepts non-empty strings, and `b.enum = some _`, the
-  premise excludes that pair; all other flat scalar pairs are covered). Finite
-  `enum`/`const` schemas (including arrays, objects, `allOf`, and
-  `unevaluated*` wrappers) are decided completely against any supported target
-  schema via `Accepts_jsonEq` and `finiteEnumSubsumes_sound`. General recursive,
-  boolean-composition, `unevaluated*` (non-finite), and regex subsumption is
-  proved sound (`subsumes_sound`) but is partial and may return `unknown` when
-  neither a syntactic proof nor a verified counterexample is found.
+* General recursive, logical, `unevaluated*` and regular-expression inclusion
+  can return `unknown` when neither a proof nor a counterexample is found.
+  See [exact decisions and minimum witnesses](#exact-decisions-and-minimum-witnesses)
+  for the domains with completeness proofs.
 
 Semantics follow 2020-12: `integer` is any number with a zero fractional part
 (`1.0` is an integer), numbers are compared exactly as rationals (no floating
@@ -262,11 +285,18 @@ theorem finiteEnumSubsumes_sound {a b : Schema} (h : finiteEnumSubsumes a b = tr
 theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) :
     Compatible a b
 
-theorem scalarSub_complete {a b : Scalar}
-    (h : ∀ v, ScalarAccepts a v → ScalarAccepts b v)
-    (hstrEnum : a.enum = none → a.types.str = true → lenEmpty a.minLength a.maxLength = false →
-      a.maxLength ≠ some 0 → b.enum = none) :
-    scalarSub a b = true
+theorem scalarSub_iff (a b : Scalar) :
+    scalarSub a b = true ↔ ∀ v, ScalarAccepts a v → ScalarAccepts b v
+
+theorem check_exact_compatible_iff {a b : Schema} (hex : exactDomain a b = true) :
+    check a b = .compatible ↔ Compatible a b
+
+theorem check_exact_incompatible_iff {a b : Schema} (hex : exactDomain a b = true)
+    (hk : WellFormedCover a) :
+    (∃ w, check a b = .incompatible w ∧ MinimalWitness a b w) ↔ ¬ Compatible a b
+
+theorem compareSchemas_sound (old new : Schema) :
+    Change.Holds old new (compareSchemas old new)
 
 theorem Regex.matchesB_iff (r : Regex) (s : String) :
     r.matchesB s = true ↔ r.Matches s.toList
@@ -292,12 +322,44 @@ checks a finite set of pairs of residual expressions. The certificate covers
 every character interval and the empty string. Running out of search budget
 provides no proof.
 
-The search tries boundary values, conditional properties and regular
-expression derivatives. It shrinks a breaking instance by deleting fields,
-array elements and characters and reducing numeric magnitudes. This bounded
-search does not guarantee a global minimum. `check_incompatible_isWitness`
-ensures the final witness passes the validator in both directions and has
-unique object keys. The CLI serializes and parses the JSON and checks it again.
+### Exact decisions and minimum witnesses
+
+For the flat Lean `Scalar` model, `scalarSub_iff` covers every pair, including
+a length constraint against an enumeration of strings. The
+[Unicode coverage proof](SchemaFits/StringCoverage.lean) bounds the lengths
+worth considering before checking coverage. The model has no regex or
+`multipleOf` field.
+
+For recursive `Schema` values, [`exactDomain`](SchemaFits/Minimal.lean) recognizes
+two ways to decide inclusion.
+
+* **Finite source cover.** One can enumerate every possible source value up
+  to JSON equality, then validate each candidate against both schemas. This
+  covers `const` and `enum` with nested arrays and objects, intersections
+  with a finite conjunct, unions and exclusive choices with all branches
+  finite, and conditionals with two finite branches. `WellFormedCover`
+  requires unique object keys in these candidates.
+* **Integer partition.** When the source forces an integer and neither side
+  needs divisibility tests on integers, [the solver](SchemaFits/IntegerPartition.lean)
+  splits the entire integer line at rational bounds and enumerated values.
+  It checks one representative closest to zero per interval. This works with
+  nested Boolean combinations and conditionals, even for unbounded intervals.
+  `check_integer_minimum` proves minimum absolute value.
+
+On these domains, every returned counterexample minimizes `JVal.witnessCost`
+over **all** separating instances. Count one per JSON node, add the Unicode
+scalar lengths of strings and object keys, and for each reduced number p/q
+add the bit length of |p| (zero for zero) and floor(log₂ q). Ties are possible.
+The metric is independent of JSON formatting. The CLI checks the serialized
+value again before reporting e.g. `"minimality":{"proven":true,"metric":"witnessCost","cost":5}`.
+If both directions meet the exactness and key conditions,
+[`compareSchemas_exact`](SchemaFits/Compare.lean) rules out both partial results.
+
+Outside these domains, bounded search tries boundary values, conditional
+properties and regex derivatives. It shrinks witnesses by deleting fields,
+array elements and characters and reducing numeric magnitudes. Witnesses
+still pass validation and a JSON round trip. Without a `minimality` field
+there is no guarantee of a global minimum.
 
 ### Lean library migration note (`FlatSchema` shim)
 
@@ -343,7 +405,10 @@ and are tested instead of proved:
   tree grammar, localizing diagnostics, and translating OpenAPI JSON/YAML
   into schema comparisons. Lean proves the inclusion direction for each
   parsed request and response via `apiRequestCompatible` and
-  `apiResponseCompatible`. HTTP routing and serialization are outside the model.
+  `apiResponseCompatible`, and the counterexample directions via
+  `apiRequestWitness` and `apiResponseWitness`. `apiResponseCases_iff` proves
+  coverage of response selector pairs for HTTP codes 100–599. HTTP routing
+  and serialization are outside the model.
 * **The CLI** (argument handling, files, exit codes), browser and CI adapters.
 
 To cover this boundary, [`scripts/check_cli.py`](scripts/check_cli.py) runs
@@ -368,6 +433,9 @@ answers or errors in both modes.
 [`scripts/check_changes.py`](scripts/check_changes.py) separately checks 29
 directional comparisons, including changes to open and closed objects,
 recursive fields, conditionals, numeric bounds and regular expressions.
+The [integer](scripts/check_integer.py), [minimum](scripts/check_minimal.py)
+and [bidirectional](scripts/check_diff.py) suites cross-check actual CLI
+results against independent validation and minimum-cost calculations.
 [`Tests.lean`](Tests.lean) adds 151 parser, semantics, and verdict cases,
 including boundary, ECMA-262 regex, Unicode `\p{Letter}`, `$id`/`$ref`/`$anchor`/
 `$dynamicRef`/`$dynamicAnchor`, productive vs nonproductive recursion,

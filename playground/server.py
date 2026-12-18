@@ -22,7 +22,12 @@ TIMEOUT = 5
 CODES = ["compatible", "incompatible", "unknown", "error"]
 
 
-def worker(binary):
+COMMANDS = {"/api/check": "check", "/api/diff": "diff", "/api/openapi": "openapi"}
+
+
+def worker(binary, mode):
+    if mode not in COMMANDS.values():
+        raise SystemExit("Unknown command")
     # A fresh single-threaded process applies limits before exec; no threaded preexec_fn.
     import resource
     for cap, value in [(resource.RLIMIT_CPU, 3), (resource.RLIMIT_AS, 4 * 1024**3),
@@ -30,7 +35,7 @@ def worker(binary):
         prior = resource.getrlimit(cap)[1]
         bound = value if prior == resource.RLIM_INFINITY else min(prior, value)
         resource.setrlimit(cap, (bound, bound))
-    os.execve(binary, [binary, "check", "--json", "old.json", "new.json"],
+    os.execve(binary, [binary, mode, "--json", "old.json", "new.json"],
               {"LANG": "C.UTF-8", "LEAN_NUM_THREADS": "1"})
 
 
@@ -40,7 +45,7 @@ class Problem(Exception):
         self.status = status
 
 
-def check(binary, old, new):
+def check(binary, mode, old, new):
     with tempfile.TemporaryDirectory(prefix="schemafits-") as tmp:
         root = Path(tmp)
         for filename, src in [("old.json", old), ("new.json", new)]:
@@ -48,7 +53,7 @@ def check(binary, old, new):
         with (root / "out").open("w+b") as out:
             try:
                 proc = subprocess.run([sys.executable, "-I", "-B", str(HERE / "server.py"),
-                                       "--worker", str(binary)], cwd=root,
+                                       "--worker", str(binary), mode], cwd=root,
                                       stdin=subprocess.DEVNULL, stdout=out,
                                       stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
             except subprocess.TimeoutExpired as exc:
@@ -180,7 +185,8 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.origin_ok():
             return self.fail(403, "Host or origin not allowed.")
-        if self.path != "/api/check":
+        mode = COMMANDS.get(self.path)
+        if mode is None:
             return self.fail(404, "Not found.")
         if self.headers.get_content_type() != "application/json":
             return self.fail(415, "Use application/json.")
@@ -202,15 +208,15 @@ class Handler(BaseHTTPRequestHandler):
                 raise ValueError()
             old, new = (obj[k].encode("utf-8") for k in ("old", "new"))
         except (ValueError, UnicodeError, RecursionError):
-            return self.fail(400, "Expected an object with old and new schema source strings.")
+            return self.fail(400, "Expected an object with old and new document source strings.")
         except (socket.timeout, TimeoutError):
             return self.fail(408, "Timed out reading the request.")
         if max(len(old), len(new)) > SCHEMA_LIMIT:
-            return self.fail(413, "Each schema must be at most 24 KiB.")
+            return self.fail(413, "Each document must be at most 24 KiB.")
         if not self.server.jobs.acquire(blocking=False):
             return self.fail(429, "The verifier is busy. Please retry.")
         try:
-            self.send_body(200, check(self.server.binary, old, new))
+            self.send_body(200, check(self.server.binary, mode, old, new))
         except Problem as exc:
             self.fail(exc.status, str(exc))
         finally:
@@ -246,7 +252,7 @@ def main():
 
 
 if __name__ == "__main__":
-    if len(sys.argv) == 3 and sys.argv[1] == "--worker":
-        worker(sys.argv[2])
+    if len(sys.argv) == 4 and sys.argv[1] == "--worker":
+        worker(sys.argv[2], sys.argv[3])
     else:
         main()

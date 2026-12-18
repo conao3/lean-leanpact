@@ -5,6 +5,7 @@ const {spawnSync} = require('node:child_process');
 const {obtain} = require('../packaging/npm/lib/native.cjs');
 const {version: defaultVersion} = require('../packaging/npm/package.json');
 const marker='<!-- schemafits:compatibility:v1 -->';
+const modes=['check','diff','openapi'];
 const statuses=['compatible','incompatible','unknown','error'];
 function workspaceFile(workspace, value) {
   if (!value || path.isAbsolute(value)) throw Error('Use workspace-relative document paths');
@@ -16,7 +17,7 @@ function workspaceFile(workspace, value) {
   return file;
 }
 function check(binary, mode, oldFile, newFile) {
-  if (!['check','openapi'].includes(mode)) throw Error('mode must be check or openapi');
+  if (!modes.includes(mode)) throw Error('mode must be check, diff or openapi');
   const env=Object.fromEntries(['SystemRoot','WINDIR','LANG','LC_ALL','TMPDIR','TEMP','TMP'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   const r=spawnSync(binary,[mode,'--json',oldFile,newFile],{encoding:'utf8',timeout:90000,maxBuffer:2*1024*1024,env,shell:false});
   if (r.error || r.signal) throw Error('Native checker failed or exceeded its resource limit');
@@ -28,7 +29,10 @@ function render(result) {
   // Indented code cannot close a fence, form a mention, or inject an HTML tag.
   const {obj} = result;
   const lines = [];
-  if (obj.diagnostic) {
+  if (obj.change && obj.forward && obj.reverse) {
+    lines.push('Change: ' + obj.change, obj.message,
+      'Old to new: ' + obj.forward.result, 'New to old: ' + obj.reverse.result);
+  } else if (obj.diagnostic) {
     lines.push(obj.diagnostic.reason);
     if (obj.diagnostic.precise) {
       lines.push('New schema  #' + obj.diagnostic.schemaPointer);
@@ -74,7 +78,7 @@ async function comment(event, repo, token, body) {
 async function main() {
   const input=k=>process.env['INPUT_'+k.toUpperCase()] || '';
   const mode=input('mode')||'check';
-  if (!['check','openapi'].includes(mode)) throw Error('Unsupported mode');
+  if (!modes.includes(mode)) throw Error('Unsupported mode');
   const oldFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('old')), newFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('new'));
   const {dir,binary}=await obtain(input('version')||defaultVersion,{sha:input('sha256'),remoteSums:true,tmp:process.env.RUNNER_TEMP});
   let result;

@@ -17,6 +17,156 @@ const examples = {
     story: "Lookahead is outside the supported pattern language. Unknown is not a pass."}
 };
 
+const directions = {
+  check: ["JSON SCHEMA / BACKWARD COMPATIBILITY", "Schema bench", "Direction: old ⊆ new",
+    "Change a schema. Find out whether every old value still fits the new contract."],
+  diff: ["JSON SCHEMA / EQUIVALENCE", "Compare both ways", "Directions: old ⊆ new and new ⊆ old",
+    "Do two schemas describe the same values? Check what each side gained or lost."],
+  openapi: ["OPENAPI / HTTP CONTRACTS", "API bench", "Requests: old ⊆ new · Responses: new ⊆ old",
+    "Compare OpenAPI 3.0 and 3.1 documents in JSON or YAML. Keep existing clients working."]
+};
+const sets = {
+  check: [["optional","Optional field trap"],["age","Age gate: 17 → 18"],["widen","Widen a range"],
+    ["minimum","Smallest counterexample"],["unknown","An unsupported pattern"]],
+  diff: [["overlap","Overlapping ranges"],["equal","Equivalent definitions"],["widen","Widen a range"],
+    ["age","Age gate: 17 → 18"],["unknown","An unsupported pattern"]],
+  openapi: [["nullable","Nullable request"],["response","Response changed"],["status","Status ranges"]]
+};
+const responseDoc = (status, values) => ({
+  openapi:"3.1.0", info:{title:"Orders", version:"1.0"},
+  paths:{"/orders":{get:{responses:{[status]:{
+    description:"Order state",content:{"application/json":{schema:{enum:values}}}
+  }}}}}
+});
+const nullableDoc = (version, type) => [
+  "openapi: " + version, "info: {title: Pets, version: '1.0'}", "paths:", "  /pets:",
+  "    post:", "      requestBody:", "        required: true", "        content:",
+  "          application/json:", "            schema: " + type,
+  "      responses:", "        '201': {description: Created}"
+].join("\n");
+Object.assign(examples,{
+  minimum:{old:{enum:[{plan:"enterprise",users:50},"preview",7]}, new:false,
+    story:"The first value is large. Which rejected value has the lowest verified cost?"},
+  overlap:{old:{type:"integer",minimum:10,maximum:20}, new:{type:"integer",minimum:15,maximum:25},
+    story:"The window moved. Find a value lost on each side."},
+  equal:{old:{type:"integer",exclusiveMinimum:0}, new:{type:"integer",minimum:1},
+    story:"Different spelling, same set of integers. Check both directions to establish equivalence."},
+  nullable:{old:nullableDoc("3.0.3","{type: string, nullable: true}"),new:nullableDoc("3.1.0","{type: string}"),
+    story:"A client still submits null. Will a 3.1 migration keep accepting it?"},
+  response:{old:responseDoc("200",["paid"]),new:responseDoc("200",["paid","pending"]),
+    story:"A new response state may surprise an old client. Responses are checked in reverse."},
+  status:{old:responseDoc("200",["paid"]),new:responseDoc("2XX",["paid"]),
+    story:"A whole class of success codes replaces a single status. Which response is new?"}
+});
+let mode, reportText;
+const drafts = new Map();
+function changeMode(next) {
+  if (next === mode) return;
+  if (mode) drafts.set(mode, [oldInput.value,newInput.value,preset.value,$("story").textContent]);
+  mode = next;
+  document.body.dataset.mode = mode;
+  for (const b of document.querySelectorAll("[data-mode][type=button]")) {
+    b.setAttribute("aria-pressed", String(b.dataset.mode === mode));
+  }
+  const [label,title,direction,lead] = directions[mode];
+  $("experiment").textContent = label;
+  $("work-title").textContent = title;
+  $("direction").textContent = direction;
+  $("lead").textContent = lead;
+  for (const span of document.querySelectorAll(".noun")) span.textContent = mode === "openapi" ? "document" : "schema";
+  const custom = new Option("Custom pair", "custom");
+  custom.disabled = true;
+  preset.replaceChildren(...sets[mode].map(([value,name]) => new Option(name,value)),custom);
+  if (drafts.has(mode)) {
+    [oldInput.value,newInput.value,preset.value,$("story").textContent] = drafts.get(mode);
+    changed();
+  } else {
+    preset.value = sets[mode][0][0];
+    loadPreset();
+  }
+}
+for (const b of document.querySelectorAll(".modes button")) b.addEventListener("click", () => changeMode(b.dataset.mode));
+for (const b of document.querySelectorAll("[data-load]")) {
+  const area = $(b.dataset.load), input = $(b.dataset.load+"-file");
+  b.addEventListener("click", () => input.click());
+  input.addEventListener("change", async () => {
+    const file = input.files[0];
+    if (!file) return;
+    input.value = "";
+    const id = cancel();
+    try {
+      if (file.size > 24576) throw Error("The document exceeds 24 KiB.");
+      const text = new TextDecoder("utf-8",{fatal:true}).decode(await file.arrayBuffer());
+      if (id !== generation) return;
+      area.value = text; custom(); area.focus();
+    } catch (err) {
+      if (id === generation) state("error","Could not load the document",err.message);
+    }
+  });
+}
+$("save").addEventListener("click", () => {
+  if (!reportText) return;
+  const link = document.createElement("a");
+  link.href = URL.createObjectURL(new Blob([reportText+"\n"],{type:"application/json"}));
+  link.download = "schemafits-"+mode+".json";
+  link.click();
+  setTimeout(() => URL.revokeObjectURL(link.href),1000);
+});
+
+// Slice each complete token subtree without converting numeric tokens to doubles.
+function elements(src) {
+  const t = tokens(src), values = [];
+  let start = 1, depth = 0;
+  for (let i = 1; i < t.length - 1; i++) {
+    if (t[i] === "," && depth === 0) { values.push(t.slice(start,i).join("")); start = i + 1; }
+    if (t[i] === "{" || t[i] === "[") depth++;
+    if (t[i] === "}" || t[i] === "]") depth--;
+  }
+  if (start < t.length-1) values.push(t.slice(start,-1).join(""));
+  return values;
+}
+function node(tag, text) {
+  const el = document.createElement(tag);
+  if (text !== undefined) el.textContent = text;
+  return el;
+}
+function showFinding(title, detail, raw, label) {
+  const article = node("article"), header = node("h3",title), tag = node("span",detail.result);
+  tag.className = "tag"; tag.dataset.status = detail.result;
+  header.append(tag); article.append(header);
+  if (detail.location) article.append(node("p",detail.location));
+  if (detail.statusCode !== undefined) article.append(node("p","Example HTTP status " + detail.statusCode));
+  const explanation = detail.diagnostic?.reason || (detail.result === "compatible" ?
+    "Every value fits in this direction." : detail.message);
+  article.append(node("p",explanation));
+  if (detail.diagnostic?.precise) article.append(node("p","Rejecting schema #" + detail.diagnostic.schemaPointer));
+  if (Object.hasOwn(detail,"counterexample")) {
+    const figure = node("figure");
+    figure.append(node("figcaption",label),node("pre",member(raw,"counterexample")));
+    article.append(figure);
+  }
+  if (detail.minimality?.proven) article.append(node("p","Proved minimum cost " + detail.minimality.cost));
+  $("findings").append(article); $("findings").hidden = false;
+}
+function detailsForMode(data,raw) {
+  if (data.change && data.forward && data.reverse) {
+    showFinding("Old → New",data.forward,member(raw,"forward"),"OLD VALUE LOST");
+    showFinding("New → Old",data.reverse,member(raw,"reverse"),"NEW VALUE ADDED");
+  }
+  if (data.operationCounts && data.result !== "error") {
+    const {old, new:after} = data.operationCounts;
+    if (old || after) $("message").textContent += " · " + old + " old / " + after + " new operations";
+    const records = elements(member(raw,"findings"));
+    data.findings.forEach((f,i) => showFinding(f.operation + " · " + f.direction,f,records[i],
+      f.direction === "request" ? "REJECTED OLD REQUEST" : "UNEXPECTED NEW RESPONSE"));
+  }
+  if (data.minimality?.proven) {
+    $("minimum").hidden = false;
+    $("minimum").textContent = "Proved minimum · witnessCost " + data.minimality.cost;
+  }
+  reportText = raw; $("save").hidden = false;
+}
+
 // Work on the original JSON token stream; JSON.parse/stringify rounds large numeric witnesses.
 const tokens = src => src.match(/"(?:\\.|[^"\\])*"|-?(?:0|[1-9]\d*)(?:\.\d+)?(?:[eE][+-]?\d+)?|true|false|null|[{}\[\]:,]/g) || [];
 function member(src, name) {
@@ -44,6 +194,9 @@ function state(kind, title, message) {
   $("announce").textContent = title;
   $("details").hidden = $("witness").hidden = $("copy").hidden = $("unsupported").hidden = true;
   $("pointers").replaceChildren();
+  $("findings").replaceChildren();
+  $("findings").hidden = $("minimum").hidden = $("save").hidden = true;
+  reportText = undefined;
   $("code").replaceChildren();
   $("copy").textContent = "Copy witness";
   witnessText = undefined;
@@ -76,7 +229,10 @@ function render(data, raw) {
   const titles = {compatible:"Compatible", incompatible:"Breaking change",
     unknown:"Unknown", error:"Invalid input"};
   if (!Object.hasOwn(titles, data.result)) throw new Error("Unexpected verifier response.");
-  state(data.result, titles[data.result], data.message);
+  const change = {equivalent:"Equivalent",widened:"Widened",narrowed:"Narrowed",
+    incomparable:"Values gained and lost",different:"Different",unknown:"Unknown",error:"Invalid input"};
+  state(data.result, change[data.change] || titles[data.result], data.message);
+  detailsForMode(data,raw);
   const d = data.diagnostic;
   if (d?.reason) {
     $("details").hidden = false; $("reason").textContent = d.reason;
@@ -101,7 +257,7 @@ function cancel() {
 }
 async function run() {
   const id = cancel();
-  for (const [label, area] of [["Old",oldInput],["New",newInput]]) {
+  if (mode !== "openapi") for (const [label, area] of [["Old",oldInput],["New",newInput]]) {
     try { JSON.parse(area.value); } catch {
       state("error", label + " schema is not JSON", "Complete the JSON document, then run the check again."); return;
     }
@@ -109,7 +265,7 @@ async function run() {
   state("waiting","Checking the pair…","Running the native Lean checker.");
   controller = new AbortController();
   try {
-    const response = await fetch("/api/check", {method:"POST", headers:{"Content-Type":"application/json"},
+    const response = await fetch("/api/" + mode, {method:"POST", headers:{"Content-Type":"application/json"},
       body: JSON.stringify({old:oldInput.value,new:newInput.value}), signal:controller.signal, cache:"no-store"});
     const raw = await response.text();
     if (id !== generation) return;
@@ -127,7 +283,8 @@ function changed() {
 function loadPreset() {
   const example = examples[preset.value];
   if (!example) return;
-  oldInput.value = pretty(example.old); newInput.value = pretty(example.new);
+  const documentText = v => typeof v === "string" ? v : pretty(v);
+  oldInput.value = documentText(example.old); newInput.value = documentText(example.new);
   $("story").textContent = example.story; changed();
 }
 function custom() {
@@ -158,4 +315,4 @@ $("copy").addEventListener("click", async () => {
 document.addEventListener("keydown", event => {
   if ((event.ctrlKey || event.metaKey) && event.key === "Enter") { event.preventDefault(); run(); }
 });
-loadPreset();
+changeMode("check");

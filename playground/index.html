@@ -3,17 +3,26 @@
 <title>SchemaFits | Compatibility Lab</title><link rel="icon" href="data:,"><link rel="stylesheet" href="/lab.css"><script defer src="/lab.js"></script></head>
 <body><a class="skip" href="#workspace">Skip to schemas</a>
 <header><div class="wrap top"><span class="brand"><span class="logo" aria-hidden="true">⊆</span> SchemaFits</span><span class="toplabel">COMPATIBILITY LAB</span><span class="local">Lean engine</span></div></header>
-<main class="wrap"><section class="intro"><div><p class="eyebrow">JSON SCHEMA <span>/</span> EXPERIMENT 01</p>
-<h1>Will it still fit<span>?</span></h1><p class="lead">Change a schema. Find out whether <strong>every old value</strong> still fits the new contract.</p></div>
+<main class="wrap"><section class="intro"><div><p class="eyebrow" id="experiment">JSON SCHEMA <span>/</span> BACKWARD COMPATIBILITY</p>
+<h1>Will it still fit<span>?</span></h1><p class="lead" id="lead">Change a schema. Find out whether <strong>every old value</strong> still fits the new contract.</p></div>
 <div class="diagram" aria-hidden="true"><svg viewBox="0 0 260 110" role="presentation"><g fill="none" stroke="currentColor"><rect x="20.5" y="15.5" width="125" height="75" rx="16" stroke-dasharray="4 4"/><rect x="101" y="22" width="130" height="75" rx="16" stroke-width="2"/></g><circle cx="70" cy="57" r="6" fill="#ef966e"/><circle cx="124" cy="54" r="4" fill="#a9dfb7"/><circle cx="161" cy="65" r="4" fill="#a9dfb7"/><text x="31" y="34">OLD</text><text x="189" y="40">NEW</text></svg></div></section>
+<div class="modes" role="group" aria-label="Comparison mode">
+<button type="button" data-mode="check" aria-pressed="true">Compatibility</button>
+<button type="button" data-mode="diff" aria-pressed="false">Both directions</button>
+<button type="button" data-mode="openapi" aria-pressed="false">OpenAPI</button>
+</div>
 <section class="bench" id="workspace" aria-labelledby="work-title"><div class="bar"><div><p class="eyebrow">01 / INPUT</p><h2 id="work-title">Schema bench</h2></div>
-<div class="tools"><label for="preset">Example</label><select id="preset"><option value="optional">Optional field trap</option><option value="age">Age gate: 17 → 18</option><option value="widen">Widen a range</option><option value="unknown">An unsupported pattern</option><option value="custom" disabled>Custom pair</option></select><button type="button" id="swap">⇄ Swap</button></div></div>
+<div class="tools"><label for="preset">Example</label><select id="preset"></select><button type="button" id="swap">⇄ Swap</button></div></div>
 <p class="caption" id="story"></p>
-<div class="editors"><div class="editor"><label for="old"><span class="badge">A</span> Old schema <small>BEFORE</small></label><textarea id="old" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="direction"></textarea></div>
-<div class="editor"><label for="new"><span class="badge">B</span> New schema <small>AFTER</small></label><textarea id="new" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="direction"></textarea></div></div>
+<div class="editors"><div class="editor"><div class="editorhead"><label for="old"><span class="badge">A</span> Old <span class="noun">schema</span></label>
+<button class="load" type="button" aria-label="Load old file" data-load="old">Load file</button>
+<input type="file" id="old-file" accept=".json,.yaml,.yml" hidden></div><textarea id="old" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="direction"></textarea></div>
+<div class="editor"><div class="editorhead"><label for="new"><span class="badge">B</span> New <span class="noun">schema</span></label>
+<button class="load" type="button" aria-label="Load new file" data-load="new">Load file</button>
+<input type="file" id="new-file" accept=".json,.yaml,.yml" hidden></div><textarea id="new" spellcheck="false" autocapitalize="off" autocomplete="off" aria-describedby="direction"></textarea></div></div>
 <div class="actions"><span class="caption" id="direction">Direction: old ⊆ new</span><label class="toggle"><input id="live" type="checkbox" checked> Live checks</label><button type="button" id="run" class="primary">Run check <span aria-hidden="true">↗</span></button></div></section>
-<section id="result" data-state="waiting" aria-labelledby="res-title"><div class="resultbar"><div><p class="eyebrow">02 / VERDICT</p><h2 id="res-title">Preparing the verifier</h2></div><div class="resulttools"><button id="clear" type="button">Clear result</button><button id="copy" type="button" hidden>Copy witness</button></div></div>
+<section id="result" data-state="waiting" aria-labelledby="res-title"><div class="resultbar"><div><p class="eyebrow">02 / VERDICT</p><h2 id="res-title">Preparing the verifier</h2></div><div class="resulttools"><button id="save" type="button" hidden>Save JSON</button><button id="clear" type="button">Clear result</button><button id="copy" type="button" hidden>Copy witness</button></div></div>
 <p id="message"></p><div id="details" hidden><p id="reason"></p><dl id="pointers"></dl></div>
-<figure id="witness" hidden><figcaption>COUNTEREXAMPLE <span>Accepted by old · rejected by new</span></figcaption><pre><code id="code"></code></pre></figure><pre id="unsupported" hidden></pre></section>
+<figure id="witness" hidden><figcaption>COUNTEREXAMPLE <span>Accepted by old · rejected by new</span></figcaption><pre><code id="code"></code></pre></figure><p id="minimum" hidden></p><div id="findings" hidden></div><pre id="unsupported" hidden></pre></section>
 <p class="sr" id="announce" role="status" aria-live="polite"></p>
 <footer><span>SchemaFits / Compatibility Lab</span><span>Native Lean checker · No telemetry</span></footer></main></body></html>

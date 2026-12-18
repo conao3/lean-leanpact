@@ -78,6 +78,23 @@ class LabTest(unittest.TestCase):
                     if 'minimum":18' in new:
                         self.assertEqual(data["counterexample"], 17)
 
+    def test_comparison_modes(self):
+        headers = {"Content-Type":"application/json"}
+        pair = {"old": '{"const":' + BIG + '}', "new": '{"const":null}'}
+        status, raw, _ = self.fetch("POST", "/api/diff", json.dumps(pair), headers)
+        r = json.loads(raw)
+        self.assertEqual((status, r["change"]), (200, "incomparable"))
+        self.assertEqual(r["forward"]["counterexample"], int(BIG))
+        self.assertIsNone(r["reverse"]["counterexample"])
+        self.assertTrue(r["reverse"]["minimality"]["proven"])
+        api = ROOT / "examples/openapi"
+        pair = {"old":(api / "nullable-30.yaml").read_text(), "new":(api / "nullable-31.yaml").read_text()}
+        status, raw, _ = self.fetch("POST", "/api/openapi", json.dumps(pair), headers)
+        r = json.loads(raw)
+        self.assertEqual((status,r["result"]), (200,"incompatible"))
+        self.assertIsNone(r["findings"][0]["counterexample"])
+        self.assertEqual(self.fetch("POST", "/api/validate", json.dumps(pair), headers)[0],404)
+
     def test_precision(self):
         status, data = self.request({"old":'{"const":' + BIG + '}',"new":"false"})
         self.assertEqual((status, data["counterexample"]), (200, int(BIG)))

@@ -48,7 +48,9 @@ jobs:
           new: ${{ env.NEW_FILE }}
 ```
 
-Use `mode: check` for two JSON Schemas. Inputs are document paths relative to
+Use `mode: check` for backward compatibility of two JSON Schemas or
+`mode: diff` to require equivalence in both directions. In diff mode a
+widening also fails the gate. Use `mode: openapi` for 3.0 and 3.1 documents. Inputs are document paths relative to
 the workspace, not commands. The Action refuses external paths and limits file
 size, processing time, and captured output. Exit codes are unchanged:
 0 compatible, 1 incompatible, 2 unknown, 3 error. All nonzero results fail the

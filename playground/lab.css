@@ -193,8 +193,10 @@ h2 {
 .editor+.editor {
   border-left:1px solid var(--line);
 }
-.editor>label {
+.editorhead {
   display:flex;
+  justify-content:space-between;
+  flex-wrap:wrap;
   align-items:center;
   gap:9px;
   background:#edf2e8;
@@ -203,7 +205,7 @@ h2 {
   font-weight:620;
   font-size:14px;
 }
-.editor:nth-child(2)>label {
+.editor:nth-child(2) .editorhead {
   background:#e3eddb;
 }
 .badge {
@@ -371,7 +373,82 @@ footer {
 [hidden] {
   display:none!important;
 }
-@media(max-width:670px) {
+.modes {
+  display:flex;
+  flex-wrap:wrap;
+  gap:4px;
+  margin-bottom:12px;
+}
+.modes button {
+  color:var(--mute);
+  font-weight:620;
+  font-size:14px;
+  border-color:transparent;
+  background:transparent;
+  padding:7px 13px;
+}
+.modes button:hover {background:#e5ebdf}
+.modes [aria-pressed=true],.modes [aria-pressed=true]:hover {
+  background:var(--forest);
+  color:#fffef8;
+}
+.editorhead label {display:flex;align-items:center;gap:4px}
+.editorhead .badge {margin-right:5px}
+.load {
+  font:12px/1.4 var(--mono);
+  background:transparent;
+  padding:2px 8px;
+}
+#minimum {
+  margin-top:10px;
+  font-size:13px;
+  font-weight:620;
+  color:var(--forest);
+}
+#findings {
+  display:grid;
+  gap:10px;
+  margin-top:12px;
+  grid-template-columns:repeat(auto-fit,minmax(min(100%,340px),1fr));
+}
+#findings article {
+  background:#fffef8;
+  border:1px solid var(--line);
+  border-radius:8px;
+  padding:13px 14px;
+  min-width:0;
+  overflow-wrap:anywhere;
+  font-size:14px;
+}
+#findings article>p {margin-top:5px;color:var(--mute)}
+#findings h3 {
+  display:flex;
+  justify-content:space-between;
+  align-items:flex-start;
+  margin:0;
+  gap:6px;
+  flex-wrap:wrap;
+  font-size:15px;
+}
+#findings .tag {
+  background:#e9f0e0;
+  color:var(--forest);
+  padding:3px 7px;
+  border-radius:4px;
+  font:600 12px/1.35 var(--mono);
+}
+#findings .tag[data-status=incompatible] {color:#8e3b1e;background:#ffe6d4}
+#findings .tag[data-status=unknown] {color:#805603;background:#f6e7bc}
+#findings figure {margin-top:10px}
+#findings pre {margin:3px 0 0}
+#message,#reason,#unsupported {overflow-wrap:anywhere}
+body[data-mode=openapi] textarea {height:270px}
+@media(max-width:760px) {
+  .modes {gap:1px}
+  .modes button {font-size:12px;padding:8px 7px}
+  .resultbar {gap:8px;flex-wrap:wrap}
+  body[data-mode=openapi] textarea {height:205px}
+
   .wrap {
     padding-inline:14px;
   }
@@ -439,7 +516,7 @@ footer {
   .primary {
     padding:8px;
   }
-  .editor>label {
+  .editorhead {
     padding:7px 12px;
   }
 }

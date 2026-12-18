@@ -2,11 +2,20 @@
 
 ![The compatibility lab comparing two JSON Schemas and showing a verified breaking witness](../playground/preview.png)
 
-The question is directional: **does every old value fit the new schema?** The
-editors submit the two source strings to the compiled Lean CLI. The page does
-not implement validation, synthesize witnesses in JavaScript, or turn a timeout
-into a verdict. An incompatible result includes the actual CLI witness. Its
-numeric tokens remain exact even above JavaScript's safe integer range.
+The editors send the two source texts to the compiled Lean CLI. Pick a mode.
+
+* **Compatibility** asks whether every old value still fits. Use **Smallest
+  counterexample** to see a [proved minimum](../README.md#exact-decisions-and-minimum-witnesses).
+* **Both directions** classifies the change. For the overlapping ranges, the
+  left-to-right comparison loses `10` and the reverse comparison finds the
+  newly accepted `21`.
+* **OpenAPI** checks requests and responses in opposite directions and shows
+  findings by operation. Try the [3.0 to 3.1 migration](openapi.md).
+
+Use **Load file** on either side. Switching modes keeps separate drafts in
+memory until you reload the page. **Save JSON** downloads the original CLI
+report, preserving `null` witnesses and numbers beyond JavaScript’s safe
+integer range. A timeout produces a transport error.
 
 ## Run locally
 
@@ -75,12 +84,12 @@ fallback or prepublished endpoint.
 
 ## Transport and limits
 
-`POST /api/check` with `Content-Type: application/json` and a JSON object with
-exactly two **strings**: `{"old":"{\"type\":\"integer\"}","new":"true"}`.
-These are JSON source text, not filenames, registry URLs, flags, or already
-converted JS numeric values. The server creates private files and runs
-`schemafits check --json old.json new.json` as an argument vector, never via a
-client-supplied command or shell. The four CLI verdicts (including invalid
+Send a `POST` to `/api/check`, `/api/diff` or `/api/openapi` with
+`Content-Type: application/json` and exactly two strings, for example
+`{"old":"true","new":"false"}`. Each string contains JSON source text.
+The OpenAPI endpoint also accepts the [supported YAML subset](openapi.md).
+The server chooses a fixed command from the route and supplies the two
+private files to the CLI with `--json`. The four CLI verdicts (including invalid
 schema) are forwarded as JSON over HTTP 200. Transport failures use non-200 and
 an `error` field. The frontend reads `diagnostic.reason`, schema/instance
 pointers, and expected/actual when present; it also works with older releases

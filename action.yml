@@ -8,7 +8,7 @@ inputs:
     description: Path to the new document inside the workspace
     required: true
   mode:
-    description: check (JSON Schema) or openapi (OpenAPI 3.1)
+    description: check (backward compatibility), diff (equivalence), or openapi (OpenAPI 3.0 or 3.1)
     default: check
   version:
     description: Exact release version X.Y.Z (defaults to the action version)
