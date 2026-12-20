@@ -1,12 +1,12 @@
 import Lean.Data.Json
-import SchemaFits.Check
+import Leanpact.Check
 
 /-!
 # JSON and JSON Schema front end (unverified boundary)
 
 This file converts parsed JSON (`Lean.Json`) into the verified model and back.
 It is **not** covered by the main theorems: the theorems speak about
-`SchemaFits.Schema` and `SchemaFits.JVal`, and this file is trusted to map JSON
+`Leanpact.Schema` and `Leanpact.JVal`, and this file is trusted to map JSON
 Schema 2020-12 documents onto them faithfully. The CLI tests and the
 cross-check against an independent validator exercise this boundary.
 
@@ -24,7 +24,7 @@ Malformed JSON Schema syntax is reported as an error (exit code 3).
 
 open Lean
 
-namespace SchemaFits.JsonFront
+namespace Leanpact.JsonFront
 
 /-- Maximum decimal exponent allowed when converting between JSON numbers and `Rat`
 to prevent out-of-memory blowups on extreme exponents. -/
@@ -1166,4 +1166,4 @@ instance-depth specialization). -/
 def parseSchema (j : Json) : Except String (Schema × Array String) :=
   parseSchemaWith j [] none
 
-end SchemaFits.JsonFront
+end Leanpact.JsonFront

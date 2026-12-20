@@ -1,8 +1,8 @@
-name = "schemafits_audit"
+name = "leanpact_audit"
 defaultTargets = ["Audit"]
 
 [[require]]
-name = "schemafits"
+name = "leanpact"
 path = ".."
 
 [[require]]

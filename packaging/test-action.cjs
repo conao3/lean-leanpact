@@ -26,7 +26,7 @@ const {artifact,parseSums,obtain}=require('./npm/lib/native.cjs');
   assert.equal(prNumber({number:2,pull_request:{head:{repo:{full_name:'x/y'}},base:{repo:{full_name:'a/b'}}}},'a/b'),null);
   let calls=[];
   const same={number:2,pull_request:{head:{repo:{full_name:'a/b'}},base:{repo:{full_name:'a/b'}}}};
-  global.fetch=async (url,opts)=>{calls.push([url,opts.method]);return Response.json(opts.method==='GET'?[{id:101,user:{id:41898282,login:'github-actions[bot]'},body:'<!-- schemafits:compatibility:v1 -->\nprevious'}]:{});};
+  global.fetch=async (url,opts)=>{calls.push([url,opts.method]);return Response.json(opts.method==='GET'?[{id:101,user:{id:41898282,login:'github-actions[bot]'},body:'<!-- leanpact:compatibility:v1 -->\nprevious'}]:{});};
   await comment(same,'a/b','test-token','new summary');
   assert.deepEqual(calls.map(c=>c[1]),['GET','PATCH']);
   calls=[];await comment({},'a/b','test-token','unused');assert.equal(calls.length,0);

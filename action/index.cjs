@@ -4,7 +4,7 @@ const path = require('node:path');
 const {spawnSync} = require('node:child_process');
 const {obtain} = require('../packaging/npm/lib/native.cjs');
 const {version: defaultVersion} = require('../packaging/npm/package.json');
-const marker='<!-- schemafits:compatibility:v1 -->';
+const marker='<!-- leanpact:compatibility:v1 -->';
 const modes=['check','diff','openapi'];
 const statuses=['compatible','incompatible','unknown','error'];
 function workspaceFile(workspace, value) {
@@ -49,7 +49,7 @@ function render(result) {
   const detail = lines.join('\n').slice(0, 1600).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g,' ');
   const context = detail ? detail.split('\n').map(line=>'    '+line).join('\n')+'\n\n' : '';
   const snippet=result.raw.slice(0,9000).replace(/[\u0000-\u0008\u000b-\u001f\u007f]/g,' ').replace(/\r/g,'');
-  return '### SchemaFits: '+result.obj.result+'\n\n'+context+snippet.split('\n').map(s=>'    '+s).join('\n')+
+  return '### leanpact: '+result.obj.result+'\n\n'+context+snippet.split('\n').map(s=>'    '+s).join('\n')+
     (result.raw.length>9000?'\n\n(Output truncated.)':'')+'\n';
 }
 function prNumber(event, repo) {
@@ -87,12 +87,12 @@ async function main() {
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,body);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT,'result='+result.obj.result+'\n');
   // Only constant, allowlisted text enters runner workflow commands.
-  console.log((result.code?'::error':'::notice')+' title=SchemaFits::Comparison is '+result.obj.result+'. See the job summary for details.');
+  console.log((result.code?'::error':'::notice')+' title=leanpact::Comparison is '+result.obj.result+'. See the job summary for details.');
   if (input('comment')==='true' && process.env.GITHUB_EVENT_NAME==='pull_request' && input('token')) {
     try {await comment(JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')),process.env.GITHUB_REPOSITORY,input('token'),body);}
     catch {console.log('Optional PR comment was not written; see the job summary.');}
   }
   process.exitCode=result.code;
 }
-if (require.main===module) main().catch(()=>{console.error('::error title=SchemaFits::Unable to execute the comparison. Check the release version, platform, input paths and permissions.');process.exitCode=3;});
+if (require.main===module) main().catch(()=>{console.error('::error title=leanpact::Unable to execute the comparison. Check the release version, platform, input paths and permissions.');process.exitCode=3;});
 module.exports={check,render,workspaceFile,prNumber,comment};

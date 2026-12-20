@@ -1,4 +1,4 @@
-import SchemaFits.Regex
+import Leanpact.Regex
 
 /-!
 # Core model
@@ -10,7 +10,7 @@ compatibility check (`check`), and the main theorems relate both of them back
 to it.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-- A JSON value. Numbers are exact rationals (JSON decimals are finite
 decimals, so they are represented without loss). Objects are association lists;
@@ -467,4 +467,4 @@ end
 def Compatible (old new : Schema) : Prop :=
   ∀ v, Accepts old v → Accepts new v
 
-end SchemaFits
+end Leanpact

@@ -1,4 +1,4 @@
-name: SchemaFits compatibility check
+name: leanpact compatibility check
 description: Check old and new JSON Schema or OpenAPI files using a native release.
 inputs:
   old:

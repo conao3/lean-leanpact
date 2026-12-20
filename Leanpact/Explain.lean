@@ -1,4 +1,4 @@
-import SchemaFits.Json
+import Leanpact.Json
 
 /-!
 Source-level diagnostics. This is presentation code, *not* a verdict procedure.
@@ -9,7 +9,7 @@ guessed location.
 
 open Lean
 
-namespace SchemaFits.Explain
+namespace Leanpact.Explain
 
 structure Detail where
   schemaPointer : Option String
@@ -134,4 +134,4 @@ def explain (old new witness : Json) : Detail :=
     ⟨none, none, none, "the new schema rejects this instance; the exact constraint was not localized",
       .bool true, witness, false⟩
 
-end SchemaFits.Explain
+end Leanpact.Explain

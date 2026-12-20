@@ -1,5 +1,5 @@
-import SchemaFits.Minimal
-import SchemaFits.WitnessSearch
+import Leanpact.Minimal
+import Leanpact.WitnessSearch
 
 /-!
 # Sound compatibility checker with recursive constructive counterexamples
@@ -9,7 +9,7 @@ counterexample `w` with unique keys (`Accepts a w ∧ ¬ Accepts b w`), or retur
 `unknown`. Both verdicts are backed by machine-checked soundness theorems.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-- Result of checking whether `old` is backward compatible with `new`. -/
 inductive Verdict where
@@ -958,4 +958,4 @@ theorem check_exact_incompatible_iff {a b : Schema} (hex : exactDomain a b = tru
     | incompatible w => exact ⟨w, rfl, check_incompatible_minimal hex he⟩
     | unknown => exact (check_exact_decisive hex hk he).elim
 
-end SchemaFits
+end Leanpact

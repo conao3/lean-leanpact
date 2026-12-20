@@ -1,4 +1,4 @@
-import SchemaFits.Check
+import Leanpact.Check
 
 /-!
 # Relating the two languages
@@ -7,7 +7,7 @@ A difference is established as soon as either inclusion has a counterexample.
 Strict widening or narrowing requires a proof of the opposite inclusion too.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 inductive Change where
   | equivalent | widened | narrowed | incomparable | different | unknown
@@ -97,4 +97,4 @@ theorem compareSchemas_exact {a b : Schema}
   cases h : check a b <;> cases k : check b a <;>
     simp_all [Verdict.inclusion?, classifyChange]
 
-end SchemaFits
+end Leanpact

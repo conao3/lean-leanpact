@@ -6,7 +6,7 @@ Exact disjoint inclusive scalar-value ranges for ECMA-262 `\p{Letter}` / `\p{L}`
 against Node.js v24.22.3 `/^\p{Letter}$/u`).
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-- Unicode 17.0 `General_Category=Letter` (`Lu | Ll | Lt | Lm | Lo`) ranges. -/
 def unicodeLetterRanges : List (Char × Char) :=
@@ -695,4 +695,4 @@ def unicodeLetterRanges : List (Char × Char) :=
   , (Char.ofNat 0x30000, Char.ofNat 0x3134A)
   , (Char.ofNat 0x31350, Char.ofNat 0x33479) ]
 
-end SchemaFits
+end Leanpact

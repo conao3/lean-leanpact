@@ -1,4 +1,4 @@
-import SchemaFits.UnicodeLetter
+import Leanpact.UnicodeLetter
 
 /-!
 # Verified regular expressions (Brzozowski derivatives)
@@ -10,7 +10,7 @@ specification `Regex.Matches`, an executable Brzozowski-derivative matcher
 for counterexample generation.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-- ECMA-262 line terminators excluded by `.`. -/
 def isLineTerminator (c : Char) : Bool :=
@@ -944,4 +944,4 @@ where
         | none => none
       | _, _ => parseClassBody fuel r1 (rs1.reverse ++ acc)
 
-end SchemaFits
+end Leanpact

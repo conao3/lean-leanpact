@@ -1,10 +1,10 @@
-import SchemaFits.ScalarSubsume
+import Leanpact.ScalarSubsume
 
 /-!
 Exercise the real former completeness boundary. Every Unicode scalar value
 appears once in the target. The second test removes exactly U+0000.
 -/
-open SchemaFits
+open Leanpact
 
 def main : IO Unit := do
   let letters := (List.range 0x110000).filterMap fun i =>

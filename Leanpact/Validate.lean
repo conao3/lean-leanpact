@@ -1,4 +1,4 @@
-import SchemaFits.Basic
+import Leanpact.Basic
 
 /-!
 # Executable validator
@@ -8,7 +8,7 @@ with the specification (`validate_iff`) is proved once and then used by `check`
 to certify counterexamples.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-- Executable check for a lower numeric bound. -/
 def lowerB : Option Bound → Rat → Bool
@@ -1005,4 +1005,4 @@ theorem evalItemB_iff (s : Schema) (v : JVal) (i : Nat) :
     evalItemB s v i = true ↔ EvalItem s v i :=
   (validate_eval_iff_aux (sizeOf s) s (Nat.le_refl _)).2.2 v i
 
-end SchemaFits
+end Leanpact

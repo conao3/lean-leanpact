@@ -1,7 +1,7 @@
 import Assay
-import SchemaFits
+import Leanpact
 
-open SchemaFits
+open Leanpact
 
 set_option assay.failOnHole true
 

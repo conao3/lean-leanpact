@@ -1,4 +1,4 @@
-import SchemaFits.Regex
+import Leanpact.Regex
 
 /-!
 # Verified derivative inclusion beyond structural rules
@@ -8,7 +8,7 @@ one representative of every character interval. Interval endpoints come from
 the literals and character classes in the current pair of residuals.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 private def charTests (n : Nat) (rs : List (Char × Char)) : Bool :=
   rs.any fun (lo, hi) => decide (lo.toNat ≤ n && n ≤ hi.toNat)
@@ -254,4 +254,4 @@ theorem Regex.derivativeSubsumes_sound {a b : Regex} (h : a.derivativeSubsumes b
     exact fun cs hm => closed_sound h.2 cs h.1 hm
   · contradiction
 
-end SchemaFits
+end Leanpact

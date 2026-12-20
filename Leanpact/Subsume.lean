@@ -1,6 +1,6 @@
-import SchemaFits.StructuralEq
-import SchemaFits.RegexInclusion
-import SchemaFits.IntegerPartition
+import Leanpact.StructuralEq
+import Leanpact.RegexInclusion
+import Leanpact.IntegerPartition
 
 /-!
 # Recursive schema subsumption
@@ -14,7 +14,7 @@ objects with recursive `properties`/`required`/`additionalProperties`/
 and conditionals (`if`/`then`/`else`).
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-! ## Scalar and atomic intersection (for `allOf` and `$ref` + siblings) -/
 
@@ -2807,4 +2807,4 @@ theorem subsumes_integer_iff {a b : Schema} (h : integerFragment a b = true) :
   refine ⟨subsumes_sound, fun hab => ?_⟩
   simp [subsumes, h, (integerSubsumes_iff h).mpr hab]
 
-end SchemaFits
+end Leanpact

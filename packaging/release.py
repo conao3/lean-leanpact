@@ -20,7 +20,7 @@ SEMVER = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
 def name(ver, target):
     if not re.fullmatch(SEMVER, ver) or target not in TARGETS:
         raise ValueError('Invalid release version or target')
-    return f'schemafits-v{ver}-{target}.tar.gz'
+    return f'leanpact-v{ver}-{target}.tar.gz'
 
 def versions(root=ROOT):
     lake, lean, npm = (root / p for p in VERSION_FILES)
@@ -63,7 +63,7 @@ def windows_lean():
 def archive(target, binary, dest, ver, extra=None):
     dest.mkdir(parents=True, exist_ok=True)
     archive_path = dest / name(ver, target)
-    files = {'schemafits.exe' if target == 'windows-x64' else 'schemafits': binary,
+    files = {'leanpact.exe' if target == 'windows-x64' else 'leanpact': binary,
              'LICENSE': ROOT / 'LICENSE'}
     if target == 'windows-x64':
         prefix = Path(subprocess.check_output([windows_lean(), '--print-prefix'], text=True).strip())
@@ -89,7 +89,7 @@ def archive(target, binary, dest, ver, extra=None):
     return archive_path
 
 def unpack(path, dest, windows):
-    exe = 'schemafits.exe' if windows else 'schemafits'
+    exe = 'leanpact.exe' if windows else 'leanpact'
     dest.mkdir(parents=True, exist_ok=True)
     with tarfile.open(path) as tf:
         seen = set()
@@ -111,7 +111,7 @@ def unpack(path, dest, windows):
 def smoke(ver, target, dest, tmp=None):
     with tempfile.TemporaryDirectory(dir=tmp) as work:
         exe = unpack(dest / name(ver, target), Path(work), target=='windows-x64')
-        if subprocess.check_output([exe, '--version'], text=True).strip() != 'schemafits ' + ver:
+        if subprocess.check_output([exe, '--version'], text=True).strip() != 'leanpact ' + ver:
             raise ValueError('Incorrect release binary')
         for command, old, new, expected in [
             ('check','age-18.json','age-17.json',0),('check','age-17.json','age-18.json',1),
@@ -136,10 +136,10 @@ def prepare(ver, dest, work):
     shutil.copy(ROOT/'LICENSE', npm/'LICENSE')
     (npm/'checksums.json').write_text(json.dumps(sums,indent=2)+'\n')
     subprocess.run(['npm.cmd' if os.name=='nt' else 'npm','pack','--ignore-scripts','--pack-destination',str(dest.resolve())],cwd=npm,check=True)
-    formula = (ROOT/'packaging/homebrew/schemafits.rb.in').read_text().replace('@VERSION@',ver)
+    formula = (ROOT/'packaging/homebrew/leanpact.rb.in').read_text().replace('@VERSION@',ver)
     for t in ('linux-x64','macos-arm64'):
         formula=formula.replace('@'+t+'@',sums[name(ver,t)])
-    (dest/'schemafits.rb').write_text(formula)
+    (dest/'leanpact.rb').write_text(formula)
 
 if __name__ == '__main__':
     p = argparse.ArgumentParser()

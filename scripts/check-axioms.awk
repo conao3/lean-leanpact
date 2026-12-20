@@ -1,10 +1,10 @@
 # Validate the output of Lean's #print axioms before diffing or updating the snapshot.
-/^'SchemaFits\.[^']+' does not depend on any axioms$/ {
+/^'Leanpact\.[^']+' does not depend on any axioms$/ {
     count++
     next
 }
 
-/^'SchemaFits\.[^']+' depends on axioms: \[[^][]+\]$/ {
+/^'Leanpact\.[^']+' depends on axioms: \[[^][]+\]$/ {
     count++
     axioms = $0
     sub(/^.*: \[/, "", axioms)

@@ -1,17 +1,17 @@
-import SchemaFits.Explain
-import SchemaFits.Recursive
+import Leanpact.Explain
+import Leanpact.Recursive
 
 /-!
 # Command-line driver logic
 
-Pure functions shared by the `schemafits` executable and the test driver.
+Pure functions shared by the `leanpact` executable and the test driver.
 -/
 
 open Lean
 
-namespace SchemaFits.Cli
+namespace Leanpact.Cli
 
-/-- The outcome of `schemafits check`. -/
+/-- The outcome of `leanpact check`. -/
 inductive Status where
   | compatible
   | incompatible
@@ -122,7 +122,7 @@ def loadInstance (label text : String) : Except String (JVal × Array String) :=
 /-- Directly translate `schemaText` and `instanceText` (using an explicit offline
 registry when supplied, and specializing productive recursive `$ref`/`$dynamicRef`
 at `v.depth` for exact validation) and run the verified executable validator
-`SchemaFits.validate` (bypassing `subsumes` and `check`).
+`Leanpact.validate` (bypassing `subsumes` and `check`).
 Returns `.compatible` (exit 0) when valid, `.incompatible` (exit 1) when
 invalid, `.unknown` (exit 2) when unsupported, and `.error` (exit 3) on syntax
 or schema errors. -/
@@ -297,4 +297,4 @@ def Outcome.toText (o : Outcome) : String :=
     s!"\nminimum: proved globally minimal under witnessCost (cost {n})").getD ""
   head ++ cex ++ diag ++ minimum ++ String.join uns
 
-end SchemaFits.Cli
+end Leanpact.Cli

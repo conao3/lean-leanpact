@@ -1,4 +1,4 @@
-import SchemaFits.Validate
+import Leanpact.Validate
 import Std.Data.HashSet.Lemmas
 
 /-!
@@ -9,7 +9,7 @@ The executable test first rules out unbounded lengths and lengths beyond
 the binary alphabet capacity of the enumeration. Only the remaining finite language needs checking.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 private def allCodes : Nat → (Char → Bool) → Bool
   | 0, _ => true
@@ -189,4 +189,4 @@ theorem stringEnumSub_iff {a b : Scalar} (nonempty : ∃ n, LenOk a.minLength a.
           exact (lenB_iff ..).mp ok
         · simp [ok]
 
-end SchemaFits
+end Leanpact

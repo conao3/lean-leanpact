@@ -18,7 +18,7 @@ on:
         default: true
         required: true
 concurrency:
-  group: schemafits-manual-release
+  group: leanpact-manual-release
   cancel-in-progress: false
 permissions: {}
 env:
@@ -101,7 +101,7 @@ jobs:
       - name: Archive and smoke-test the unpacked native CLI
         run: |
           if [[ "$TARGET" == macos-arm64 ]]; then test "$(uname -m)" = arm64; fi
-          python -I packaging/release.py archive --version "$VERSION" --target "$TARGET" --binary ".lake/build/bin/schemafits$SUFFIX" --dir dist
+          python -I packaging/release.py archive --version "$VERSION" --target "$TARGET" --binary ".lake/build/bin/leanpact$SUFFIX" --dir dist
           python -I packaging/release.py smoke --version "$VERSION" --target "$TARGET" --dir dist
       - uses: actions/upload-artifact@v7.0.2
         with:
@@ -134,11 +134,11 @@ jobs:
       - run: |
           python3 -I packaging/release.py prepare --version "$VERSION" --dir dist --work "$RUNNER_TEMP"
           (cd dist && sha256sum -c SHA256SUMS)
-          npm publish --dry-run --ignore-scripts --access public "./dist/conao3-schemafits-$VERSION.tgz"
-          ruby -c dist/schemafits.rb
+          npm publish --dry-run --ignore-scripts --access public "./dist/conao3-leanpact-$VERSION.tgz"
+          ruby -c dist/leanpact.rb
           mkdir smoke-native
-          tar -xzf "dist/schemafits-v$VERSION-linux-x64.tar.gz" -C smoke-native
-          python3 -I scripts/check_distribution.py "$PWD/smoke-native/schemafits"
+          tar -xzf "dist/leanpact-v$VERSION-linux-x64.tar.gz" -C smoke-native
+          python3 -I scripts/check_distribution.py "$PWD/smoke-native/leanpact"
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: release-assets
@@ -204,7 +204,7 @@ jobs:
         with: {name: release-assets, path: dist}
       - uses: actions/setup-node@v7.2.0
         with: {node-version: '24', registry-url: 'https://registry.npmjs.org', package-manager-cache: false}
-      - run: npm publish --provenance --ignore-scripts --access public "./dist/conao3-schemafits-$VERSION.tgz"
+      - run: npm publish --provenance --ignore-scripts --access public "./dist/conao3-leanpact-$VERSION.tgz"
 
   github-release:
     needs: [check, tag]
@@ -217,4 +217,4 @@ jobs:
       - env:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
-        run: gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "SchemaFits v$VERSION" --generate-notes
+        run: gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "leanpact v$VERSION" --generate-notes

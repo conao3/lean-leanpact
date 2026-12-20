@@ -1,4 +1,4 @@
-# SchemaFits Compatibility Lab
+# leanpact Compatibility Lab
 
 ![The compatibility lab comparing two JSON Schemas and showing a verified breaking witness](../playground/preview.png)
 
@@ -19,14 +19,14 @@ integer range. A timeout produces a transport error.
 
 ## Run locally
 
-With Nix, run `nix run github:conao3/lean-schemafits#playground`.
+With Nix, run `nix run github:conao3/lean-leanpact#playground`.
 From this checkout use `nix run .#playground`.
 
 With Python 3.10+ on Linux/macOS (or Linux under WSL) and a trusted native
-`schemafits` executable:
+`leanpact` executable:
 
 ```sh
-python3 playground/server.py --bin .lake/build/bin/schemafits --port 8765
+python3 playground/server.py --bin .lake/build/bin/leanpact --port 8765
 ```
 
 Open <http://127.0.0.1:8765/>. The first check shows why adding an **optional**
@@ -54,7 +54,7 @@ proxy **on the same host**. Example configuration (replace the example domain;
 no service is deployed by this repository):
 
 ```sh
-python3 playground/server.py --bin /opt/schemafits/schemafits --port 8765 \
+python3 playground/server.py --bin /opt/leanpact/leanpact --port 8765 \
   --public-origin https://schemas.example.org
 ```
 
@@ -108,10 +108,10 @@ exposed. The local server checks Host, Origin and cross-site fetch metadata.
 ## Verify
 
 ```sh
-python3 scripts/check_playground.py .lake/build/bin/schemafits
-node playground/test-browser.mjs .lake/build/bin/schemafits
+python3 scripts/check_playground.py .lake/build/bin/leanpact
+node playground/test-browser.mjs .lake/build/bin/leanpact
 # Optional: regenerate the real desktop screenshot with the browser suite
-node playground/test-browser.mjs .lake/build/bin/schemafits playground/preview.png
+node playground/test-browser.mjs .lake/build/bin/leanpact playground/preview.png
 ```
 
 The transport suite uses only the Python standard library and the actual CLI.

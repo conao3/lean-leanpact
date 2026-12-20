@@ -9,15 +9,15 @@ const {Readable, Transform} = require('node:stream');
 const {pipeline} = require('node:stream/promises');
 
 const targets = { 'linux-x64':'linux-x64', 'darwin-arm64':'macos-arm64', 'win32-x64':'windows-x64' };
-const repo = 'https://github.com/conao3/lean-schemafits/releases/download';
-const filename = process.platform === 'win32' ? 'schemafits.exe' : 'schemafits';
+const repo = 'https://github.com/conao3/lean-leanpact/releases/download';
+const filename = process.platform === 'win32' ? 'leanpact.exe' : 'leanpact';
 const semver = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/;
 
 function artifact(version) {
   if (!semver.test(version)) throw Error('Expected an exact X.Y.Z release version');
   const platform = targets[process.platform + '-' + process.arch];
   if (!platform) throw Error('No native binary for ' + process.platform + '/' + process.arch);
-  return 'schemafits-v' + version + '-' + platform + '.tar.gz';
+  return 'leanpact-v' + version + '-' + platform + '.tar.gz';
 }
 function parseSums(text) {
   const out = Object.create(null);
@@ -38,7 +38,7 @@ async function obtain(version, options = {}) {
     expected = parseSums(await res.text())[name];
   }
   if (!/^[a-f0-9]{64}$/.test(expected || '')) throw Error('Missing native archive checksum for ' + name);
-  const dir = await fsp.mkdtemp(path.join(options.tmp || os.tmpdir(), 'schemafits-'));
+  const dir = await fsp.mkdtemp(path.join(options.tmp || os.tmpdir(), 'leanpact-'));
   try {
     const archive = path.join(dir, 'archive.tar.gz');
     const res = await fetch(base + name, {signal:AbortSignal.timeout(180000)});

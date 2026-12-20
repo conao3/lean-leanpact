@@ -1,12 +1,12 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="SchemaFits: Does your new schema still accept every old request?" width="880">
+  <img src="docs/assets/banner.png" alt="leanpact: Does your new schema still accept every old request?" width="880">
 </p>
 
 <p align="center"><strong>A Lean 4 library and CLI that proves JSON Schema changes backward compatible, or hands you a request that breaks</strong></p>
 
 <p align="center">
-  <a href="https://github.com/conao3/lean-schemafits/actions/workflows/ci.yml"><img src="https://github.com/conao3/lean-schemafits/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
-  <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/lean-schemafits" alt="License: Apache-2.0"></a>
+  <a href="https://github.com/conao3/lean-leanpact/actions/workflows/ci.yml"><img src="https://github.com/conao3/lean-leanpact/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
+  <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/lean-leanpact" alt="License: Apache-2.0"></a>
   <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean-v4.35.0-blue" alt="Lean v4.35.0"></a>
   <a href="#what-is-proved"><img src="https://img.shields.io/badge/proofs-no%20sorry%20%C2%B7%20standard%20axioms-brightgreen" alt="No sorry, standard axioms only"></a>
 </p>
@@ -24,7 +24,7 @@
 
 # Does your new schema still accept every old request?
 
-SchemaFits compares two JSON Schemas, `old` and `new`, and answers one question:
+leanpact compares two JSON Schemas, `old` and `new`, and answers one question:
 is every JSON instance accepted by `old` also accepted by `new`?
 
 * **compatible**: proved, for the supported subset of JSON Schema 2020-12.
@@ -32,16 +32,16 @@ is every JSON instance accepted by `old` also accepted by `new`?
   `new` rejects, such as `{"age": 17}` after raising a minimum age from 17
   to 18.
 * **unknown**: a schema uses a keyword outside the supported subset, or
-  neither a proof nor a counterexample was found. SchemaFits never guesses.
+  neither a proof nor a counterexample was found. leanpact never guesses.
 
 **Can adding an optional field break clients?** Suppose the old schema
 accepts any object. The new one adds an optional string called `nickname`.
-An existing client may already send `{"nickname":null}`. SchemaFits finds that
+An existing client may already send `{"nickname":null}`. leanpact finds that
 request and points to `/properties/nickname/type`.
 
 [![Compare two editable schemas and inspect a breaking request](playground/preview.png)](docs/playground.md)
 
-Run `nix run github:conao3/lean-schemafits#playground` and open
+Run `nix run github:conao3/lean-leanpact#playground` and open
 [the local playground](http://127.0.0.1:8765/). Try **Both directions** to see values gained and lost, or **OpenAPI** to compare operations.
 The browser calls the same native Lean checker as the CLI.
 
@@ -52,13 +52,13 @@ for the distinction between the model and its input formats.
 ## Use the Lean library
 
 Add the dependency to `lakefile.toml` with Lean 4.35.0, run `lake update`,
-then use `import SchemaFits`.
+then use `import Leanpact`.
 
 ```toml
 [[require]]
-name = "schemafits"
-git = "https://github.com/conao3/lean-schemafits"
-rev = "v0.1.1"
+name = "leanpact"
+git = "https://github.com/conao3/lean-leanpact"
+rev = "v0.2.0"
 ```
 
 ## Try the CLI
@@ -66,7 +66,7 @@ rev = "v0.1.1"
 With Nix:
 
 ```sh
-nix run github:conao3/lean-schemafits -- check old.json new.json
+nix run github:conao3/lean-leanpact -- check old.json new.json
 ```
 
 From a clone (`nix run . -- ...`), with the examples in [`examples/`](examples):
@@ -164,7 +164,7 @@ breaks when migrating a required body that accepts `null` to a plain string.
 The [GitHub Action](docs/distribution.md#check-pull-requests) compares two
 workspace files, writes the result to the job summary and can update one
 comment on a same-repository pull request. It needs a published native
-release. Choose a version from [GitHub Releases](https://github.com/conao3/lean-schemafits/releases).
+release. Choose a version from [GitHub Releases](https://github.com/conao3/lean-leanpact/releases).
 
 ### Output for CI
 
@@ -211,7 +211,7 @@ prefers.
 
 ## Supported subset
 
-SchemaFits reads JSON Schema 2020-12. A schema may be `true`, `false`, or an
+leanpact reads JSON Schema 2020-12. A schema may be `true`, `false`, or an
 arbitrarily nested object using these keywords:
 
 | Category | Supported keywords |
@@ -228,7 +228,7 @@ arbitrarily nested object using these keywords:
 
 ### Conservative `unknown` boundaries
 
-SchemaFits never silently drops a validation-affecting keyword or approximates
+leanpact never silently drops a validation-affecting keyword or approximates
 semantics it cannot prove. The following always return `unknown` (exit 2):
 
 * **Unsupported keywords**: draft-07 tuple `items` arrays, or any `$schema`
@@ -256,7 +256,7 @@ semantics it cannot prove. The following always return `unknown` (exit 2):
   For general sources, the CLI also recognizes identical supported documents
   with guarded recursion and certain object schemas whose children reference
   the root with `{"$ref":"#"}`. For the latter,
-  [`Recursive.parsedIncludes_sound`](SchemaFits/Recursive.lean) proves
+  [`Recursive.parsedIncludes_sound`](Leanpact/Recursive.lean) proves
   inclusion by induction when both trees have the same recursive fields and
   local constraints widen. A finite search can suggest a concrete breaking
   instance, which must pass validation at its actual depth. Bounded unfolding
@@ -275,11 +275,11 @@ point), and string length counts Unicode scalar values.
 The library models JSON values (`JVal`), regular expressions (`Regex`), and
 recursive schemas (`Schema`), and defines acceptance as a plain logical
 predicate, `Accepts`, written independently of `validate` and `check`. The main
-theorems (in [`SchemaFits/Check.lean`](SchemaFits/Check.lean),
-[`SchemaFits/Validate.lean`](SchemaFits/Validate.lean),
-[`SchemaFits/Subsume.lean`](SchemaFits/Subsume.lean),
-[`SchemaFits/ScalarSubsume.lean`](SchemaFits/ScalarSubsume.lean), and
-[`SchemaFits/Regex.lean`](SchemaFits/Regex.lean)) are:
+theorems (in [`Leanpact/Check.lean`](Leanpact/Check.lean),
+[`Leanpact/Validate.lean`](Leanpact/Validate.lean),
+[`Leanpact/Subsume.lean`](Leanpact/Subsume.lean),
+[`Leanpact/ScalarSubsume.lean`](Leanpact/ScalarSubsume.lean), and
+[`Leanpact/Regex.lean`](Leanpact/Regex.lean)) are:
 
 ```lean
 def Compatible (old new : Schema) : Prop :=
@@ -329,7 +329,7 @@ theorem check_incompatible_uniqueKeys {old new : Schema} {w : JVal}
 The checker proves structural identity even for overlapping `oneOf` branches.
 It can also cover an integer interval with several `anyOf` branches, split
 nullable scalar types, and tighten integer bounds using `multipleOf`.
-For regexes, [a bounded derivative search](SchemaFits/RegexInclusion.lean)
+For regexes, [a bounded derivative search](Leanpact/RegexInclusion.lean)
 checks a finite set of pairs of residual expressions. The certificate covers
 every character interval and the empty string. Running out of search budget
 provides no proof.
@@ -338,11 +338,11 @@ provides no proof.
 
 For the flat Lean `Scalar` model, `scalarSub_iff` covers every pair, including
 a length constraint against an enumeration of strings. The
-[Unicode coverage proof](SchemaFits/StringCoverage.lean) bounds the lengths
+[Unicode coverage proof](Leanpact/StringCoverage.lean) bounds the lengths
 worth considering before checking coverage. The model has no regex or
 `multipleOf` field.
 
-For recursive `Schema` values, [`exactDomain`](SchemaFits/Minimal.lean) recognizes
+For recursive `Schema` values, [`exactDomain`](Leanpact/Minimal.lean) recognizes
 two ways to decide inclusion.
 
 * **Finite source cover.** One can enumerate every possible source value up
@@ -352,7 +352,7 @@ two ways to decide inclusion.
   finite, and conditionals with two finite branches. `WellFormedCover`
   requires unique object keys in these candidates.
 * **Integer partition.** When the source forces an integer and neither side
-  needs divisibility tests on integers, [the solver](SchemaFits/IntegerPartition.lean)
+  needs divisibility tests on integers, [the solver](Leanpact/IntegerPartition.lean)
   splits the entire integer line at rational bounds and enumerated values.
   It checks one representative closest to zero per interval. This works with
   nested Boolean combinations and conditionals, even for unbounded intervals.
@@ -365,7 +365,7 @@ add the bit length of |p| (zero for zero) and floor(log₂ q). Ties are possible
 The metric is independent of JSON formatting. The CLI checks the serialized
 value again before reporting e.g. `"minimality":{"proven":true,"metric":"witnessCost","cost":5}`.
 If both directions meet the exactness and key conditions,
-[`compareSchemas_exact`](SchemaFits/Compare.lean) rules out both partial results.
+[`compareSchemas_exact`](Leanpact/Compare.lean) rules out both partial results.
 
 Outside these domains, bounded search tries boundary values, conditional
 properties and regex derivatives. It shrinks witnesses by deleting fields,
@@ -383,7 +383,7 @@ can migrate by annotating the value as `FlatSchema` (which preserves the exact
 old field names and `propSchema` accessor and coerces automatically to `Schema`
 via `Coe FlatSchema Schema`), or by using `Schema.mkAtom`.
 
-[`SchemaFits/Examples.lean`](SchemaFits/Examples.lean) has the Lean kernel run
+[`Leanpact/Examples.lean`](Leanpact/Examples.lean) has the Lean kernel run
 `check` on concrete schemas, for example:
 
 ```lean
@@ -406,13 +406,13 @@ and are tested instead of proved:
 
 * **JSON parsing** uses Lean's `Lean.Json.parse`. Duplicate object keys keep
   the last value.
-* **Schema translation** ([`SchemaFits/Json.lean`](SchemaFits/Json.lean))
+* **Schema translation** ([`Leanpact/Json.lean`](Leanpact/Json.lean))
   maps a JSON Schema 2020-12 document (including local `$ref` resolution,
   nested `$id` resource scoping, and conservative ECMA-262 regex parsing) to
   `Schema`. Unknown keywords and unsupported regex features are never dropped
   silently.
 * **Printing and round-trip verification** of counterexamples back to finite
-  JSON decimals ([`SchemaFits/Cli.lean`](SchemaFits/Cli.lean)).
+  JSON decimals ([`Leanpact/Cli.lean`](Leanpact/Cli.lean)).
 * Recognizing identical guarded recursive documents, parsing the positive
   tree grammar, localizing diagnostics, and translating OpenAPI JSON/YAML
   into schema comparisons. Lean proves the inclusion direction for each
@@ -428,7 +428,7 @@ the built CLI and cross-checks it with an independent validator,
 [python-jsonschema](https://github.com/python-jsonschema/jsonschema)
 (`Draft202012Validator`, 4.26.0 from nixpkgs) and Node.js (ECMA-262 regex
 engine, including full `0x0000..0x10FFFF` verification of
-[`SchemaFits/UnicodeLetter.lean`](SchemaFits/UnicodeLetter.lean) against
+[`Leanpact/UnicodeLetter.lean`](Leanpact/UnicodeLetter.lean) against
 `/\p{Letter}/u`): every counterexample must be valid under OLD and invalid
 under NEW, and every `compatible` verdict is fuzzed with thousands of generated
 instances across 79 schema pairs and 12 CLI example cases.
@@ -437,8 +437,8 @@ official Draft 2020-12 cases from
 [JSON-Schema-Test-Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite)
 (revision `b529d5fbf5e2`, vendored in `tests/official-suite/` with each group's
 pinned `externalSchemas` passed via offline `--registry`) in both subsumption
-mode (`schemafits check` with each test instance as a singleton `const` source) and direct translator+validator mode
-(`schemafits validate`), enforcing exact suite size, counterexample validity,
+mode (`leanpact check` with each test instance as a singleton `const` source) and direct translator+validator mode
+(`leanpact validate`), enforcing exact suite size, counterexample validity,
 and zero `check` vs `validate` mismatches: **1,190 / 1,190** decisive passes,
 **0** `unknown_unsupported`, **0** `unknown_subsumption`, and **0** wrong
 answers or errors in both modes.
@@ -456,8 +456,9 @@ expansion-budget, empty `enum`, extreme-exponent, and malformed inputs.
 
 ## The name
 
-*SchemaFits* asks whether the new schema still *fits* the old data: whether
-every request that fitted the old schema still fits the new one.
+A schema is a *pact* with every client that already sends data.
+*leanpact* checks in Lean that the new schema keeps that pact: every request
+accepted by the old schema is still accepted by the new one.
 
 ## Development
 

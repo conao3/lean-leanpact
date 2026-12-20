@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Serve the bundled SchemaFits lab and run the native checker on bounded inputs."""
+"""Serve the bundled leanpact lab and run the native checker on bounded inputs."""
 import argparse
 import json
 import os
@@ -46,7 +46,7 @@ class Problem(Exception):
 
 
 def check(binary, mode, old, new):
-    with tempfile.TemporaryDirectory(prefix="schemafits-") as tmp:
+    with tempfile.TemporaryDirectory(prefix="leanpact-") as tmp:
         root = Path(tmp)
         for filename, src in [("old.json", old), ("new.json", new)]:
             (root / filename).write_bytes(src)
@@ -145,7 +145,7 @@ class Handler(BaseHTTPRequestHandler):
         self.deadline.cancel()
         super().finish()
 
-    server_version = "SchemaFits"
+    server_version = "leanpact"
     sys_version = ""
 
     def log_message(self, *args):
@@ -225,7 +225,7 @@ class Handler(BaseHTTPRequestHandler):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--bin", required=True, help="Path to the native schemafits executable")
+    parser.add_argument("--bin", required=True, help="Path to the native leanpact executable")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--public-origin", help="Exact HTTPS origin of an optional same-host reverse proxy")
     args = parser.parse_args()
@@ -244,7 +244,7 @@ def main():
                 args.public_origin != "https://" + u.netloc):
             parser.error("--public-origin requires an exact https://host[:port] origin without a path")
     with Server(args.port, binary, args.public_origin) as server:
-        print(f"SchemaFits Lab: http://127.0.0.1:{server.server_address[1]}", flush=True)
+        print(f"leanpact Lab: http://127.0.0.1:{server.server_address[1]}", flush=True)
         try:
             server.serve_forever()
         except KeyboardInterrupt:

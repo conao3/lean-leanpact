@@ -1,11 +1,11 @@
 # OpenAPI compatibility
 
-`schemafits openapi [--json] OLD NEW` compares the declared JSON inputs and outputs of OpenAPI **3.0.x** and **3.1.x** operations offline. Each document can use its own version and format.
+`leanpact openapi [--json] OLD NEW` compares the declared JSON inputs and outputs of OpenAPI **3.0.x** and **3.1.x** operations offline. Each document can use its own version and format.
 
 ## Try two changes
 
 ```console
-$ schemafits openapi examples/openapi/nullable-30.yaml examples/openapi/nullable-31.yaml
+$ leanpact openapi examples/openapi/nullable-30.yaml examples/openapi/nullable-31.yaml
 incompatible: OpenAPI JSON contract comparison (1 old operations, 1 new)
 POST /pets requestBody/content/application/json [request]: incompatible: old request allowed, new request rejected
 counterexample: null
@@ -14,7 +14,7 @@ counterexample: null
 The old endpoint accepts a string or JSON `null`. The new endpoint requires a string. The body is required on both sides, so sending `null` differs from omitting the body.
 
 ```sh
-schemafits openapi --json examples/openapi/pets-old.yaml examples/openapi/pets-new.json
+leanpact openapi --json examples/openapi/pets-old.yaml examples/openapi/pets-new.json
 ```
 
 Here the new minimum for the `limit` query parameter rejects the old value `0`.
@@ -45,12 +45,12 @@ Each effective pair of old and new selectors is compared once. A response findin
 
 ## Proofs and limits
 
-The executable uses `SchemaFits.apiDirectedCheck`. In [OpenApi.lean](../SchemaFits/OpenApi.lean), `apiRequestCompatible` and `apiResponseCompatible` prove the inclusion direction for parsed schemas. `apiRequestWitness` and `apiResponseWitness` prove which schema accepts and which rejects a breaking value. `apiResponseCases_iff` proves that the deduplicated selector pairs cover exactly the cases produced by status dispatch. Schema witnesses are serialized, parsed back and validated again.
+The executable uses `Leanpact.apiDirectedCheck`. In [OpenApi.lean](../Leanpact/OpenApi.lean), `apiRequestCompatible` and `apiResponseCompatible` prove the inclusion direction for parsed schemas. `apiRequestWitness` and `apiResponseWitness` prove which schema accepts and which rejects a breaking value. `apiResponseCases_iff` proves that the deduplicated selector pairs cover exactly the cases produced by status dispatch. Schema witnesses are serialized, parsed back and validated again.
 
 The parser, dialect conversion, contract extraction and reporting are outside these proofs. The checker models JSON values, so `1.0` and `1` are the same integer and `format` is an annotation. Wire-level lexical and format restrictions need separate checks. A finding identifies a field, body or parameter boundary. The checker does not generate a full HTTP exchange, validate every OpenAPI meta-schema rule, or model routing, transport, HTTP body restrictions or server behavior.
 
 - Local `#/components/schemas/Name` references are resolved separately in each document. Simple local parameter, request-body and response references are also supported. Recursive or external references, unsupported annotation scope and expansion limits yield `unknown`. The checker performs no downloads.
-- Unsupported features include security policies, callbacks, links, response headers, media ranges, binary content, direction-sensitive `readOnly` and `writeOnly` semantics, and nondefault parameter styles. JSON Schema inclusion retains the limits of `schemafits check`.
+- Unsupported features include security policies, callbacks, links, response headers, media ranges, binary content, direction-sensitive `readOnly` and `writeOnly` semantics, and nondefault parameter styles. JSON Schema inclusion retains the limits of `leanpact check`.
 - Supported YAML includes block maps, indented sequences, quoted strings, plain names, JSON-like numbers and booleans, and single-line flow maps and lists such as `{type: object, required: [id], properties: {id: {type: integer}}}`. Quote numeric status codes and ambiguous scalars. Use a space after the colon of a plain map key. Anchors, aliases, merges, tags, multiline scalar syntax and duplicate keys are rejected. Convert other YAML to JSON with trusted tooling. Input size is bounded at 2 MiB per document.
 
 ## Machine output
@@ -59,4 +59,4 @@ Exit codes are 0 for compatible, 1 for incompatible, 2 for unknown and 3 for inv
 
 For a certified minimum the finding also contains `minimality` with `proven: true`, `metric: "witnessCost"` and the numeric `cost`. This certificate applies to the selected contract boundary after re-parsing the witness. For example, the finite source domain is the old schema for a request and the new schema for a response. Other valid counterexamples can omit `minimality` entirely.
 
-Run `python3 -I scripts/check_openapi.py .lake/build/bin/schemafits` after building.
+Run `python3 -I scripts/check_openapi.py .lake/build/bin/leanpact` after building.

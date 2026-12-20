@@ -142,7 +142,7 @@ try {
   assert.equal(await evaluate("document.querySelector('#findings pre').textContent"),"9007199254740993123456789");
   assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
   await click("save");
-  const download = join(tmp, "schemafits-diff.json");
+  const download = join(tmp, "leanpact-diff.json");
   const deadline = Date.now() + 10000;
   let report;
   while (true) {

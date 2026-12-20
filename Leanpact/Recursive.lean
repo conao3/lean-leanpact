@@ -1,4 +1,4 @@
-import SchemaFits.Json
+import Leanpact.Json
 
 /-!
 # Positive self-recursive object schemas
@@ -18,7 +18,7 @@ result, or translation of an unsupported keyword is used to infer inclusion.
 
 open Lean
 
-namespace SchemaFits.Recursive
+namespace Leanpact.Recursive
 
 structure Tree where
   localSchema : Schema
@@ -102,4 +102,4 @@ theorem parsedIncludes_sound {old new : Json} (h : parsedIncludes old new = true
     | some b =>
       exact ⟨a, b, rfl, rfl, includes_sound (by simpa [ha, hb] using h)⟩
 
-end SchemaFits.Recursive
+end Leanpact.Recursive

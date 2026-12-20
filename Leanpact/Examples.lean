@@ -1,4 +1,4 @@
-import SchemaFits.Compare
+import Leanpact.Compare
 
 /-!
 # Kernel-checked examples
@@ -9,7 +9,7 @@ These examples are evaluated by `rfl` (with all definitions unfoldable), so the 
 schemas (stated in the model, not as JSON text).
 -/
 
-namespace SchemaFits.Examples
+namespace Leanpact.Examples
 
 /-- `{"type": "integer", "minimum": n}` as a property schema. -/
 def intAtLeast (n : Int) : Schema :=
@@ -130,4 +130,4 @@ theorem integer_overlap :
       .incompatible (.num (-5)) := by
   with_unfolding_all rfl
 
-end SchemaFits.Examples
+end Leanpact.Examples

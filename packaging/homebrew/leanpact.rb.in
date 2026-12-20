@@ -1,0 +1,26 @@
+class Leanpact < Formula
+  desc "Prove schema compatibility or exhibit a checked counterexample"
+  homepage "https://github.com/conao3/lean-leanpact"
+  version "@VERSION@"
+  license "Apache-2.0"
+
+  on_macos do
+    depends_on arch: :arm64
+    url "https://github.com/conao3/lean-leanpact/releases/download/v#{version}/leanpact-v#{version}-macos-arm64.tar.gz"
+    sha256 "@macos-arm64@"
+  end
+
+  on_linux do
+    depends_on arch: :x86_64
+    url "https://github.com/conao3/lean-leanpact/releases/download/v#{version}/leanpact-v#{version}-linux-x64.tar.gz"
+    sha256 "@linux-x64@"
+  end
+
+  def install
+    bin.install "leanpact"
+  end
+
+  test do
+    assert_equal "leanpact #{version}", shell_output("#{bin}/leanpact --version").strip
+  end
+end

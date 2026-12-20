@@ -5,7 +5,7 @@ A deliberately small YAML 1.2 reader for OpenAPI. Only complete, unambiguous
 single-line scalar and block constructs are translated. Everything else fails;
 there is no line-skipping or best-effort fallback.
 -/
-namespace SchemaFits.Yaml
+namespace Leanpact.Yaml
 open Lean
 
 private structure Line where
@@ -262,4 +262,4 @@ def parse (s : String) : Except String Json := do
   if stop != ls.size then err ls[stop]!.row "trailing YAML content"
   return v
 
-end SchemaFits.Yaml
+end Leanpact.Yaml

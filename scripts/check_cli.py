@@ -1,4 +1,4 @@
-"""End-to-end tests for the schemafits CLI.
+"""End-to-end tests for the leanpact CLI.
 
 Runs the binary on examples/cases.json and on error cases, and cross-checks
 every verdict against an independent validator (python-jsonschema,
@@ -8,7 +8,7 @@ Draft 2020-12):
 * a `compatible` verdict is fuzzed: no sampled instance may be valid under OLD
   and invalid under NEW.
 
-Usage: python3 -I scripts/check_cli.py path/to/schemafits
+Usage: python3 -I scripts/check_cli.py path/to/leanpact
 """
 
 import json
@@ -514,10 +514,10 @@ def check_ecma_regex(binary):
             code, stdout, _ = run(binary, "check", "--json", str(op), str(np_))
             want = 0 if ecma_match else 1
             if code != want:
-                fail(f"ECMA-262 mismatch for pattern={pat!r} str={s!r}: node={ecma_match}, schemafits exit={code} {stdout}")
-    # Full 0x0000..0x10FFFF range check of SchemaFits/UnicodeLetter.lean against Node.js /^\p{Letter}$/u
+                fail(f"ECMA-262 mismatch for pattern={pat!r} str={s!r}: node={ecma_match}, leanpact exit={code} {stdout}")
+    # Full 0x0000..0x10FFFF range check of Leanpact/UnicodeLetter.lean against Node.js /^\p{Letter}$/u
     import re
-    ufile = (ROOT / "SchemaFits" / "UnicodeLetter.lean").read_text()
+    ufile = (ROOT / "Leanpact" / "UnicodeLetter.lean").read_text()
     lean_ranges = [[int(a, 16), int(b, 16)] for a, b in re.findall(r"Char\.ofNat 0x([0-9A-Fa-f]+), Char\.ofNat 0x([0-9A-Fa-f]+)", ufile)]
     js_verify = subprocess.run(
         [node, "-e", """

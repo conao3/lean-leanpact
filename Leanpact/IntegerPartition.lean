@@ -1,4 +1,4 @@
-import SchemaFits.ScalarSubsume
+import Leanpact.ScalarSubsume
 
 /-!
 # Exact inclusion on integer domains
@@ -11,7 +11,7 @@ the sizes of the bounds. The proof works directly with `Accepts`; in particular
 `oneOf` counts matching branches with multiplicity.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-- Every branch relevant to an integer must be constant between successive
 cuts. Divisibility can oscillate inside an interval, so exclude it here. -/
@@ -361,4 +361,4 @@ theorem integerSubsumes_iff {a b : Schema} (h : integerFragment a b = true) :
   intro x hx
   simpa using hab x hx
 
-end SchemaFits
+end Leanpact

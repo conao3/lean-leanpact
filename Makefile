@@ -1,7 +1,7 @@
 # Run the targets inside the dev shell: `nix develop -c make check`.
 
-BIN := .lake/build/bin/schemafits
-LEAN_SOURCES := SchemaFits.lean SchemaFits Main.lean Tests.lean Audit.lean
+BIN := .lake/build/bin/leanpact
+LEAN_SOURCES := Leanpact.lean Leanpact Main.lean Tests.lean Audit.lean
 
 .PHONY: build test cli-test suite-test check-source keel audit-axioms audit audit-update format format-check check
 
@@ -41,12 +41,12 @@ suite-test: build
 check-source:
 	@set -eu; \
 	if grep -rnE '(^|[^[:alnum:]_])(sorry|admit|native_decide)([^[:alnum:]_]|$$)|(^|[[:space:]])axiom[[:space:]]' \
-		SchemaFits.lean SchemaFits Main.lean Tests.lean; then \
+		Leanpact.lean Leanpact Main.lean Tests.lean; then \
 		printf 'Forbidden proof or declaration syntax\n' >&2; \
 		exit 1; \
 	fi
-	@set -eu; missing=$$(for t in $$(grep -rhE '^theorem ' SchemaFits | sed -E 's/^theorem ([^ ]+).*/\1/'); do \
-		grep -qE "^#print axioms SchemaFits\.((Examples|Recursive)\.)?$$t\$$" Audit.lean || echo "$$t"; \
+	@set -eu; missing=$$(for t in $$(grep -rhE '^theorem ' Leanpact | sed -E 's/^theorem ([^ ]+).*/\1/'); do \
+		grep -qE "^#print axioms Leanpact\.((Examples|Recursive)\.)?$$t\$$" Audit.lean || echo "$$t"; \
 	done); \
 	if [ -n "$$missing" ]; then \
 		printf 'Unaudited theorems (missing #print axioms in Audit.lean):\n%s\n' "$$missing" >&2; \

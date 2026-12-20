@@ -1,16 +1,16 @@
-import SchemaFits.OpenApi
-import SchemaFits.Diff
+import Leanpact.OpenApi
+import Leanpact.Diff
 
-open SchemaFits.Cli
+open Leanpact.Cli
 
 def version : String := "0.1.1"
 
 def usage : String :=
   "usage:\n" ++
-  "  schemafits check [--json] [--registry FILE] OLD.json NEW.json\n" ++
-  "  schemafits diff [--json] [--registry FILE] OLD.json NEW.json\n" ++
-  "  schemafits openapi [--json] OLD NEW\n" ++
-  "  schemafits validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json\n" ++
+  "  leanpact check [--json] [--registry FILE] OLD.json NEW.json\n" ++
+  "  leanpact diff [--json] [--registry FILE] OLD.json NEW.json\n" ++
+  "  leanpact openapi [--json] OLD NEW\n" ++
+  "  leanpact validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json\n" ++
   "\n" ++
   "Checks that every JSON instance accepted by OLD is accepted by NEW, or\n" ++
   "directly validates INSTANCE against SCHEMA using the verified validator.\n" ++
@@ -119,7 +119,7 @@ def runValidateFiles (asJson : Bool) (regPath? : Option String) (schemaPath inst
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] | ["-h"] | ["help"] => IO.print usage; pure 0
-  | ["--version"] => IO.println s!"schemafits {version}"; pure 0
+  | ["--version"] => IO.println s!"leanpact {version}"; pure 0
   | ("check" :: rest) | ("diff" :: rest) =>
     let asJsonFallback := rest.contains "--json"
     match parseFlags rest with
@@ -139,7 +139,7 @@ def main (args : List String) : IO UInt32 := do
       | [oldFile,newFile] =>
         match ← readText "old" oldFile, ← readText "new" newFile with
         | .ok a, .ok b =>
-          let r := SchemaFits.OpenApi.run a b
+          let r := Leanpact.OpenApi.run a b
           if asJson then IO.println r.toJson.compress
           else if r.status == .error then IO.eprintln r.toText
           else IO.println r.toText

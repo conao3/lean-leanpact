@@ -1,4 +1,4 @@
-import SchemaFits.Subsume
+import Leanpact.Subsume
 
 /-!
 # Globally minimal JSON counterexamples
@@ -8,7 +8,7 @@ separating representative from that cover. Invariance of both acceptance and
 cost under JSON equality lifts the minimum to *all* instances.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 private def bitLength (n : Nat) : Nat :=
   if n = 0 then 0 else n.log2 + 1
@@ -289,4 +289,4 @@ theorem minimalWitnessB_iff {a b : Schema} {w : JVal} (hex : exactDomain a b = t
     obtain ⟨hva, hvb, _⟩ := exactMinimum_minimal h
     simp [minimalWitnessB, hw, h, hm v hva hvb]
 
-end SchemaFits
+end Leanpact

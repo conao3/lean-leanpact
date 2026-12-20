@@ -1,6 +1,6 @@
-import SchemaFits
+import Leanpact
 
-open SchemaFits SchemaFits.Cli
+open Leanpact Leanpact.Cli
 
 /-- One test: old schema, new schema, expected status, expected counterexample. -/
 structure Case where

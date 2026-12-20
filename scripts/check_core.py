@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise proved inclusion rules through the public SchemaFits CLI."""
+"""Exercise proved inclusion rules through the public leanpact CLI."""
 
 import json
 from pathlib import Path
@@ -109,7 +109,7 @@ def main():
                 result,
                 run.stderr,
             )
-    print(f"SchemaFits core inclusion: {len(cases)} cases passed")
+    print(f"leanpact core inclusion: {len(cases)} cases passed")
 
 
 if __name__ == "__main__":

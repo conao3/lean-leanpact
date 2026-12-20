@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Black-box OpenAPI contract tests. Pass a schemafits executable as argv[1]."""
+"""Black-box OpenAPI contract tests. Pass a leanpact executable as argv[1]."""
 import copy
 import json
 from pathlib import Path

@@ -1,10 +1,10 @@
-import SchemaFits.Cli
-import SchemaFits.Compare
+import Leanpact.Cli
+import Leanpact.Compare
 
 /-! Compare both directions, preserving the evidence for each independent check. -/
 
 open Lean
-namespace SchemaFits.Cli
+namespace Leanpact.Cli
 
 structure DiffReport where
   forward : Outcome
@@ -56,4 +56,4 @@ specialize recursive references, so blindly swapping intermediate trees is unsaf
 def runDiffWith (registry : List (String × Json)) (oldText newText : String) : DiffReport :=
   ⟨runCheckWith registry oldText newText, runCheckWith registry newText oldText⟩
 
-end SchemaFits.Cli
+end Leanpact.Cli

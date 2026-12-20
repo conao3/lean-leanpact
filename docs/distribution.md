@@ -1,7 +1,7 @@
 # Distribution
 
 Native binaries, npm downloads, and the Action all run the same Lean checker.
-Download the CLI or npm tarball from [GitHub Releases](https://github.com/conao3/lean-schemafits/releases).
+Download the CLI or npm tarball from [GitHub Releases](https://github.com/conao3/lean-leanpact/releases).
 The npm registry is a separate, optional channel.
 
 ## Check pull requests
@@ -40,7 +40,7 @@ jobs:
           git show "$HEAD:contracts/api.yaml" > "$new"
           echo "OLD_FILE=$(basename "$old")" >> "$GITHUB_ENV"
           echo "NEW_FILE=$(basename "$new")" >> "$GITHUB_ENV"
-      - uses: conao3/lean-schemafits@REVIEWED_FULL_COMMIT_SHA
+      - uses: conao3/lean-leanpact@REVIEWED_FULL_COMMIT_SHA
         with:
           version: 'X.Y.Z'
           mode: openapi
@@ -72,17 +72,17 @@ during a local compatibility check.
 ## CLI installation
 
 - npm: download the tarball and SHA256SUMS from the same release, verify the digest,
-  then run `npm install ./conao3-schemafits-X.Y.Z.tgz` and `npx schemafits --version`. No install scripts; first run downloads a native artifact. Node 22+
+  then run `npm install ./conao3-leanpact-X.Y.Z.tgz` and `npx leanpact --version`. No install scripts; first run downloads a native artifact. Node 22+
   and system tar required. The npm tarball embeds per-platform checksums.
 - Native: fetch the archive and SHA256SUMS from release vX.Y.Z. Verify against
-  a trusted digest or the release SHA256SUMS, unpack and run `schemafits`
-  (`schemafits.exe` on Windows; keep its bundled DLLs beside it). The targets
+  a trusted digest or the release SHA256SUMS, unpack and run `leanpact`
+  (`leanpact.exe` on Windows; keep its bundled DLLs beside it). The targets
   are Ubuntu 24.04 x64, macOS arm64 and Windows x64; other CPU/OS/libc
   combinations need a source build. Do not distribute a Nix store-linked
   developer executable as the standalone release binary.
-- Homebrew: the same GitHub Release includes `schemafits.rb` with version
+- Homebrew: the same GitHub Release includes `leanpact.rb` with version
   and per-platform archive SHA-256 values filled in. Copy this into a trusted
-  tap's Formula directory and install `OWNER/TAP/schemafits`. Linux x64 and
+  tap's Formula directory and install `OWNER/TAP/leanpact`. Linux x64 and
   Apple Silicon only. No tap is created or published by the release workflow.
 
 ## Release runbook
@@ -112,6 +112,6 @@ investigate before rerunning failed jobs; never replace an already published
 version. Use a subsequent patch release for corrections.
 
 Local regression check (no network or publishing):
-`python3 -I scripts/check_distribution.py .lake/build/bin/schemafits`.
+`python3 -I scripts/check_distribution.py .lake/build/bin/leanpact`.
 Requires Node, npm, tar, Python 3.11+ and the current native CLI. Optionally run
-`actionlint .github/workflows/release.yml` and `ruby -c packaging/homebrew/schemafits.rb.in`.
+`actionlint .github/workflows/release.yml` and `ruby -c packaging/homebrew/leanpact.rb.in`.

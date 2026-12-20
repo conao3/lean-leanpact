@@ -1,4 +1,4 @@
-import SchemaFits.Validate
+import Leanpact.Validate
 
 /-!
 # Bounded witness search helpers
@@ -7,7 +7,7 @@ These procedures propose JSON values; they never decide inclusion. All proposals
 including shrinks, must still pass the checker on the *whole* old/new schemas.
 -/
 
-namespace SchemaFits.WitnessSearch
+namespace Leanpact.WitnessSearch
 
 /-- Representative characters for literal and character-class partition boundaries.
 Sampling (rather than enumerating Unicode) makes negated classes useful too. -/
@@ -111,4 +111,4 @@ where
       | some smaller => loop k smaller
       | none => v
 
-end SchemaFits.WitnessSearch
+end Leanpact.WitnessSearch

@@ -1,4 +1,4 @@
-import SchemaFits.StringCoverage
+import Leanpact.StringCoverage
 
 /-!
 # Subsumption and completeness for the flat core
@@ -7,7 +7,7 @@ import SchemaFits.StringCoverage
 values. String enumeration coverage is decided over Unicode scalar values.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 /-! ## Integer bound tightening -/
 
@@ -1570,4 +1570,4 @@ theorem scalarSub_iff (a b : Scalar) :
     scalarSub a b = true ↔ ∀ v, ScalarAccepts a v → ScalarAccepts b v :=
   ⟨fun h _ => scalarSub_sound h, scalarSub_complete⟩
 
-end SchemaFits
+end Leanpact

@@ -108,7 +108,7 @@ $("save").addEventListener("click", () => {
   if (!reportText) return;
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([reportText+"\n"],{type:"application/json"}));
-  link.download = "schemafits-"+mode+".json";
+  link.download = "leanpact-"+mode+".json";
   link.click();
   setTimeout(() => URL.revokeObjectURL(link.href),1000);
 });

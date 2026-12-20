@@ -13,7 +13,7 @@
    "configFile": "lakefile.toml"},
   {"type": "path",
    "scope": "",
-   "name": "schemafits",
+   "name": "leanpact",
    "manifestFile": "lake-manifest.json",
    "inherited": false,
    "dir": "..",
@@ -29,6 +29,6 @@
    "inputRev": "v4.35.0",
    "inherited": true,
    "configFile": "lakefile.toml"}],
- "name": "schemafits_audit",
+ "name": "leanpact_audit",
  "lakeDir": ".lake",
  "fixedToolchain": false}

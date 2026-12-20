@@ -1,15 +1,15 @@
 #!/usr/bin/env python3
 """Run pinned official JSON Schema Test Suite (Draft 2020-12) cases against
-the schemafits CLI in TWO independent modes:
+the leanpact CLI in TWO independent modes:
 
-1. Subsumption mode (`schemafits check --json {"const": instance} schema`):
+1. Subsumption mode (`leanpact check --json {"const": instance} schema`):
    - Enforces exact suite size (1,190), `unknown_subsumption == 0`,
      minimum decisive count (== 1,190), `failed == 0`, and `errors == 0`.
    - Validates returned JSON structure, exit status, and counterexample
      equality / rejection on every case.
-2. Direct translator + validator mode (`schemafits validate --json schema instance`):
+2. Direct translator + validator mode (`leanpact validate --json schema instance`):
    - Runs directly against `JsonFront.parseSchema` + `JsonFront.parseJValP`
-     + `SchemaFits.validate`, bypassing `subsumes` and `check`.
+     + `Leanpact.validate`, bypassing `subsumes` and `check`.
    - Distinguishes unsupported language features from incomplete subsumption
      by asserting that `check` and `validate` agree on every decisive case
      and have the exact same unsupported set.
@@ -75,7 +75,7 @@ def json_schema_eq(a, b):
 
 def main():
     if len(sys.argv) != 2:
-        sys.exit("usage: check_suite.py <schemafits-binary>")
+        sys.exit("usage: check_suite.py <leanpact-binary>")
     binary = sys.argv[1]
     rev_lines = REV_FILE.read_text().strip().splitlines()
     suite_rev = rev_lines[1] if len(rev_lines) > 1 else "unknown"

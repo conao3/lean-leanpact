@@ -1,5 +1,5 @@
 {
-  description = "SchemaFits: does your new JSON Schema still accept every old request?";
+  description = "leanpact: does your new JSON Schema still accept every old request?";
 
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
@@ -33,8 +33,8 @@
         }:
         let
           python = pkgs.python3.withPackages (ps: [ ps.jsonschema ]);
-          schemafits = pkgs.stdenv.mkDerivation {
-            pname = "schemafits";
+          leanpact = pkgs.stdenv.mkDerivation {
+            pname = "leanpact";
             inherit (builtins.fromTOML (builtins.readFile ./lakefile.toml)) version;
             src = pkgs.lib.fileset.toSource {
               root = ./.;
@@ -42,8 +42,8 @@
                 ./lakefile.toml
                 ./lake-manifest.json
                 ./lean-toolchain
-                ./SchemaFits.lean
-                ./SchemaFits
+                ./Leanpact.lean
+                ./Leanpact
                 ./Main.lean
                 ./Tests.lean
                 ./LICENSE
@@ -56,30 +56,30 @@
               lake test
             '';
             installPhase = ''
-              install -Dm755 .lake/build/bin/schemafits "$out/bin/schemafits"
-              install -Dm644 LICENSE "$out/share/licenses/schemafits/LICENSE"
+              install -Dm755 .lake/build/bin/leanpact "$out/bin/leanpact"
+              install -Dm644 LICENSE "$out/share/licenses/leanpact/LICENSE"
             '';
             meta = {
               description = "Check that a new JSON Schema accepts every instance the old one accepts";
               license = pkgs.lib.licenses.asl20;
-              mainProgram = "schemafits";
+              mainProgram = "leanpact";
             };
           };
         in
         {
-          packages.default = schemafits;
+          packages.default = leanpact;
           packages.playground = pkgs.writeShellApplication {
-            name = "schemafits-playground";
+            name = "leanpact-playground";
             text = ''
               exec ${pkgs.python3}/bin/python3 -I ${./playground}/server.py \
-                --bin ${schemafits}/bin/schemafits "$@"
+                --bin ${leanpact}/bin/leanpact "$@"
             '';
           };
 
           apps.default = {
             type = "app";
-            program = "${schemafits}/bin/schemafits";
-            meta.description = "Run the schemafits CLI";
+            program = "${leanpact}/bin/leanpact";
+            meta.description = "Run the leanpact CLI";
           };
 
           treefmt = {

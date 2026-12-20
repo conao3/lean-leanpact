@@ -1,4 +1,4 @@
-import SchemaFits.ScalarSubsume
+import Leanpact.ScalarSubsume
 
 /-!
 # Exact structural equality for subsumption
@@ -8,7 +8,7 @@ normalization that could lose an evaluation annotation. List order and
 multiplicity are preserved, including inside `oneOf`.
 -/
 
-namespace SchemaFits
+namespace Leanpact
 
 deriving instance DecidableEq for Scalar
 
@@ -330,4 +330,4 @@ theorem structuralEq_sound {a b : Schema} (h : a.structuralEq b = true) : Compat
   rw [show a = b from schemaSameF_sound h]
   exact fun _ hv => hv
 
-end SchemaFits
+end Leanpact

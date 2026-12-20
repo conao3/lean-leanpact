@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Offline distribution smoke tests. Pass the path to a real compiled SchemaFits."""
+"""Offline distribution smoke tests. Pass the path to a real compiled Leanpact."""
 import hashlib
 import importlib.util
 import json
@@ -25,7 +25,7 @@ def main(binary):
               ('Windows','amd64'):'windows-x64',('Windows','x86_64'):'windows-x64'}[(platform.system(),platform.machine().lower())]
     npm = 'npm.cmd' if os.name == 'nt' else 'npm'
     ver = release.versions()
-    assert subprocess.check_output([binary,'--version'], text=True).strip() == 'schemafits '+ver
+    assert subprocess.check_output([binary,'--version'], text=True).strip() == 'leanpact '+ver
     with tempfile.TemporaryDirectory() as work:
         t=Path(work); sub=t/'version-fixture'
         for name in release.VERSION_FILES:
@@ -55,20 +55,20 @@ def main(binary):
         dist.mkdir()
         shutil.copy(tarball, dist)
         subprocess.run([npm, 'publish', '--dry-run', '--ignore-scripts', '--access', 'public',
-                        f'./dist/conao3-schemafits-{ver}.tgz'], cwd=t, check=True, env=env)
+                        f'./dist/conao3-leanpact-{ver}.tgz'], cwd=t, check=True, env=env)
         with tarfile.open(tarball) as tf:
-            assert {x.name for x in tf} == {'package/'+x for x in ['package.json','README.md','LICENSE','checksums.json','lib/native.cjs','bin/schemafits.cjs']}
+            assert {x.name for x in tf} == {'package/'+x for x in ['package.json','README.md','LICENSE','checksums.json','lib/native.cjs','bin/leanpact.cjs']}
         installed=t/'installed'; installed.mkdir()
         subprocess.run([npm,'install','--offline','--ignore-scripts','--no-save',tarball],cwd=installed,env=env,check=True)
         # Stub only HTTPS transport, never the binary or its comparison result.
         bootstrap=t/'transport.cjs'
         bootstrap.write_text("const fs=require('node:fs');const {Readable}=require('node:stream');global.fetch=async u=>{if(String(u)!==process.env.EXPECT_URL)throw Error('Unexpected download');return new Response(Readable.toWeb(fs.createReadStream(process.env.ARCHIVE)));};")
-        launch=installed/'node_modules/@conao3/schemafits/bin/schemafits.cjs'
+        launch=installed/'node_modules/@conao3/leanpact/bin/leanpact.cjs'
         cache=t/'cache'
         node_env=dict(env,XDG_CACHE_HOME=str(cache),ARCHIVE=str(archive),
-                      EXPECT_URL='https://github.com/conao3/lean-schemafits/releases/download/v'+ver+'/'+archive.name)
+                      EXPECT_URL='https://github.com/conao3/lean-leanpact/releases/download/v'+ver+'/'+archive.name)
         out=subprocess.check_output(['node','--require',bootstrap,launch,'--version'],env=node_env,text=True)
-        assert out.strip() == 'schemafits '+ver
+        assert out.strip() == 'leanpact '+ver
         # No transport on a second run; cached real native binary must preserve exit status and witness.
         r=subprocess.run(['node',launch,'check','--json',ROOT/'examples/age-17.json',ROOT/'examples/age-18.json'],
                          env=node_env,stdout=subprocess.PIPE)
@@ -80,7 +80,7 @@ def main(binary):
                         GITHUB_STEP_SUMMARY=str(t/'summary'), GITHUB_OUTPUT=str(t/'output'))
         a = subprocess.run(['node','--require',bootstrap,ROOT/'action/index.cjs'],env=action_env,
                            capture_output=True,text=True)
-        assert a.returncode==1 and '::error title=SchemaFits::' in a.stdout, (a.stdout, a.stderr)
+        assert a.returncode==1 and '::error title=leanpact::' in a.stdout, (a.stdout, a.stderr)
         assert (t/'output').read_text().strip()=='result=incompatible'
         assert '"counterexample"' in (t/'summary').read_text() and '"age":17' in (t/'summary').read_text()
         print('OK: release archive, npm pack + offline install, checked download, cache, real witness and action entrypoint')
@@ -96,7 +96,7 @@ def main(binary):
         finally:
             os.environ.clear()
             os.environ.update(before)
-        formula=(t/'schemafits.rb').read_text()
+        formula=(t/'leanpact.rb').read_text()
         assert '@VERSION@' not in formula and '@linux-x64@' not in formula and '@macos-arm64@' not in formula
         manifest=json.loads((stage/'npm'/'checksums.json').read_text())
         assert len(manifest)==3 and manifest[archive.name]==digest

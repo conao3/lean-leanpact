@@ -1,10 +1,10 @@
-import SchemaFits.Cli
-import SchemaFits.Yaml
+import Leanpact.Cli
+import Leanpact.Yaml
 
 /-! A conservative, offline OpenAPI 3.0 and 3.1 contract projection. This front end
 checks JSON values at API boundaries, not HTTP clients, routing or deployments. -/
 open Lean
-namespace SchemaFits
+namespace Leanpact
 
 inductive ApiDirection where | request | response deriving BEq, Repr
 
@@ -442,4 +442,4 @@ def Report.toText (r : Report) : String :=
       s!"{f.operation} {f.location} [{f.direction}]{detail}: {f.result.toText}"))
 
 end OpenApi
-end SchemaFits
+end Leanpact

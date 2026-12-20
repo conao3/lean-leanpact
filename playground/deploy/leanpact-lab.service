@@ -1,12 +1,12 @@
 [Unit]
-Description=SchemaFits native compatibility lab
+Description=leanpact native compatibility lab
 After=network.target
 
 [Service]
 Type=simple
 DynamicUser=yes
 # Replace the example origin to match your HTTPS reverse proxy.
-ExecStart=/usr/bin/python3 -I -B /opt/schemafits/playground/server.py --bin /opt/schemafits/bin/schemafits --port 8765 --public-origin https://schemas.example.org
+ExecStart=/usr/bin/python3 -I -B /opt/leanpact/playground/server.py --bin /opt/leanpact/bin/leanpact --port 8765 --public-origin https://schemas.example.org
 Restart=on-failure
 PrivateTmp=yes
 NoNewPrivileges=yes
