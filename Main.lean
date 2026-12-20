@@ -3,7 +3,7 @@ import Leanpact.Diff
 
 open Leanpact.Cli
 
-def version : String := "0.1.1"
+def version : String := "0.2.0"
 
 def usage : String :=
   "usage:\n" ++
