@@ -38,7 +38,7 @@ jobs:
     steps:
       - uses: actions/checkout@v7.0.1
         with: {fetch-depth: 0, persist-credentials: false}
-      - uses: cachix/install-nix-action@v32.1.0
+      - uses: cachix/install-nix-action@v32.1.1
       - id: bump
         name: Create version-only candidate
         env:
@@ -90,7 +90,7 @@ jobs:
           git fetch candidate/release.bundle refs/heads/release-candidate
           test "$(git rev-parse FETCH_HEAD)" = "$SHA"
           git checkout --detach "$SHA"
-      - uses: leanprover/lean-action@v1.7.1
+      - uses: leanprover/lean-action@v1.8.0
         with:
           auto-config: 'false'
           use-github-cache: 'false'
