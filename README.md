@@ -1,5 +1,5 @@
 <p align="center">
-  <img src="docs/assets/banner.png" alt="leanpact: Does your new schema still accept every old request?" width="880">
+  <img src="docs/assets/banner.png" alt="leanpact: Prove JSON Schema compatibility in Lean 4 or get a counterexample" width="880">
 </p>
 
 <p align="center"><strong>A Lean 4 library and CLI that proves JSON Schema changes backward compatible, or hands you a request that breaks</strong></p>
