@@ -1,6 +1,6 @@
 {
   "name": "@conao3/leanpact",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Native CLI for JSON Schema and OpenAPI compatibility checks",
   "license": "Apache-2.0",
   "repository": {
