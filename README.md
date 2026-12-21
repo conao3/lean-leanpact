@@ -12,6 +12,7 @@
 </p>
 
 <p align="center">
+  <a href="https://sample.conao3.com/leanpact/">Live demo</a> |
   <a href="#try-the-cli">Try the CLI</a> |
   <a href="docs/playground.md">Playground</a> |
   <a href="docs/openapi.md">OpenAPI</a> |
@@ -41,7 +42,8 @@ request and points to `/properties/nickname/type`.
 
 [![Compare two editable schemas and inspect a breaking request](playground/preview.png)](docs/playground.md)
 
-Run `nix run github:conao3/lean-leanpact#playground` and open
+Try it in your browser at [sample.conao3.com/leanpact/](https://sample.conao3.com/leanpact/),
+or run `nix run github:conao3/lean-leanpact#playground` and open
 [the local playground](http://127.0.0.1:8765/). Try **Both directions** to see values gained and lost, or **OpenAPI** to compare operations.
 The browser calls the same native Lean checker as the CLI.
 
