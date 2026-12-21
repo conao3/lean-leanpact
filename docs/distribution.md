@@ -1,8 +1,7 @@
 # Distribution
 
 Native binaries, npm downloads, and the Action all run the same Lean checker.
-Download the CLI or npm tarball from [GitHub Releases](https://github.com/conao3/lean-leanpact/releases).
-The npm registry is a separate, optional channel.
+Install the [CLI from npm](#cli-installation) or use the Action in CI.
 
 ## Check pull requests
 
@@ -71,9 +70,21 @@ during a local compatibility check.
 
 ## CLI installation
 
-- npm: download the tarball and SHA256SUMS from the same release, verify the digest,
-  then run `npm install ./conao3-leanpact-X.Y.Z.tgz` and `npx leanpact --version`. No install scripts; first run downloads a native artifact. Node 22+
-  and system tar required. The npm tarball embeds per-platform checksums.
+Install from the npm registry with Node.js 22+ and system tar:
+
+```sh
+npm install -g @conao3/leanpact
+leanpact --version
+```
+
+Alternatively, run `npx @conao3/leanpact --version`. The package has no install
+scripts. On first use it downloads the matching native archive from GitHub
+Releases, verifies its SHA-256 against the embedded checksum and caches the CLI.
+
+[GitHub Releases](https://github.com/conao3/lean-leanpact/releases) also
+provides the following options. For offline use, transfer the verified native
+archive to the target machine.
+
 - Native: fetch the archive and SHA256SUMS from release vX.Y.Z. Verify against
   a trusted digest or the release SHA256SUMS, unpack and run `leanpact`
   (`leanpact.exe` on Windows; keep its bundled DLLs beside it). The targets
@@ -87,24 +98,34 @@ during a local compatibility check.
 
 ## Release runbook
 
-Manual dispatch on master only, serialized. Choose patch/minor/major.
-`dry_run` defaults to true. Leave it true first: the workflow builds a single
+Before the first release to npm, register a GitHub Actions Trusted Publisher
+for `@conao3/leanpact` with repository `conao3/lean-leanpact`, workflow
+`release.yml` and environment `npm`. Allow publishing via OIDC.
+
+Run a patch release from `master` with:
+
+```sh
+gh workflow run release.yml --repo conao3/lean-leanpact --ref master -f version_bump=patch
+```
+
+Choose `minor` or `major` for a larger bump. By default, `dry_run=false` and
+`publish_npm=true`. Append `-f dry_run=true` to validate without pushing or
+publishing, or `-f publish_npm=false` for a GitHub-only release.
+
+Runs are serialized. The workflow builds a single
 version-only candidate commit and tests it with Nix, builds native artifacts
 on each OS using the checked-in lean-toolchain, smoke-tests unpacked archives,
 then validates SHA256SUMS, npm packing and the Homebrew formula. The archives
 have stable paths, permissions and timestamps; this is not a claim of
 bit-identical compiler output across different runner images or toolchains.
 
-For a GitHub release, clear `dry_run`. Keep `publish_npm` off unless the
-package is ready for the registry. Before enabling it, register the
-repository's release.yml as an npm Trusted Publisher through the maintainer's
-account if necessary. First publication may need operator bootstrapping.
 The tag job runs no packaged/project code: it verifies candidate ancestry,
 branch tip, file set, file modes and exact version-only blob transformations
 before atomically pushing master and the annotated tag. The GitHub Release job
 publishes checksummed assets and generated notes. Once the native downloads
-exist, the optional npm job publishes the packed npm artifact with OIDC provenance
-and disabled lifecycle scripts.
+exist, the npm job uses OIDC Trusted Publishing to publish the
+packed artifact with provenance and disabled lifecycle scripts. On rerun it
+skips a version already present in the npm registry.
 Only the tag/GitHub release jobs have contents write; only npm publish has
 id-token write. No workflow runs on tag pushes. Do not manufacture or publish
 release assets from a local integration test. If publishing partially succeeds,

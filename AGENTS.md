@@ -37,7 +37,11 @@
   with Chromium installed to exercise its desktop and mobile flows.
 - `packaging/` and `action/` ship the native checker. `make distribution-test`
   exercises a local archive, an offline npm install and mocked GitHub calls.
-  The manual release workflow defaults to a dry run.
+  For an approved patch release, run
+  `gh workflow run release.yml --repo conao3/lean-leanpact --ref master -f version_bump=patch`.
+  This publishes GitHub assets and uses OIDC Trusted Publishing in the
+  `npm` environment by default. Append `-f dry_run=true` for validation only.
+  See the [release runbook](docs/distribution.md#release-runbook).
 - `Main.lean` is the CLI; `Tests.lean` is the `lake test` driver;
   `scripts/check_cli.py` runs the CLI against `examples/` and cross-checks it
   with python-jsonschema.

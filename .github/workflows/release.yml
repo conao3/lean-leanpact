@@ -9,13 +9,13 @@ on:
         options: [patch, minor, major]
       publish_npm:
         type: boolean
-        description: Also publish to npm with a configured trusted publisher
-        default: false
+        description: Publish to the npm registry by default using Trusted Publishing
+        default: true
         required: true
       dry_run:
         type: boolean
         description: Test every target without tagging or publishing
-        default: true
+        default: false
         required: true
 concurrency:
   group: leanpact-manual-release
@@ -195,6 +195,9 @@ jobs:
     if: inputs.publish_npm && !inputs.dry_run
     needs: [check, github-release]
     permissions: {contents: read, id-token: write}
+    environment:
+      name: npm
+      url: https://www.npmjs.com/package/@conao3/leanpact
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     env:
@@ -204,7 +207,15 @@ jobs:
         with: {name: release-assets, path: dist}
       - uses: actions/setup-node@v7.2.0
         with: {node-version: '24', registry-url: 'https://registry.npmjs.org', package-manager-cache: false}
-      - run: npm publish --provenance --ignore-scripts --access public "./dist/conao3-leanpact-$VERSION.tgz"
+      - run: npm install -g npm@latest
+      - run: npm --version
+      - name: Publish to npm
+        run: |
+          if curl -sf "https://registry.npmjs.org/%40conao3%2Fleanpact/$VERSION" > /dev/null; then
+            echo "@conao3/leanpact@$VERSION is already published"
+          else
+            npm publish --provenance --ignore-scripts --access public "./dist/conao3-leanpact-$VERSION.tgz"
+          fi
 
   github-release:
     needs: [check, tag]

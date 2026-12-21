@@ -65,6 +65,18 @@ rev = "v0.2.0"
 
 ## Try the CLI
 
+Install from the npm registry with Node.js 22+ and tar available:
+
+```sh
+npm install -g @conao3/leanpact
+leanpact check old.json new.json
+```
+
+For a one-off run, use `npx @conao3/leanpact --version`. On first use the
+package downloads and verifies the native binary from GitHub Releases.
+See [CLI installation](docs/distribution.md#cli-installation) for offline
+archives, SHA256SUMS and the Homebrew formula.
+
 With Nix:
 
 ```sh
