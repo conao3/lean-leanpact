@@ -60,7 +60,7 @@ then use `import Leanpact`.
 [[require]]
 name = "leanpact"
 git = "https://github.com/conao3/lean-leanpact"
-rev = "v0.2.0"
+rev = "v0.2.1"
 ```
 
 ## Try the CLI

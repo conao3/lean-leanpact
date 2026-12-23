@@ -4,6 +4,9 @@ on:
   push:
     branches: [master]
   pull_request:
+  schedule:
+    - cron: '0 6 * * 1'
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -11,12 +14,26 @@ permissions:
 jobs:
   check:
     name: make check
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v7.0.1
       - uses: cachix/install-nix-action@v32.1.1
+      - run: nix flake check
       - run: nix develop -c make check
       - run: CHROMIUM=google-chrome nix develop -c make browser-test
-      - run: nix build . .#playground
+      - run: nix build --no-link . .#playground
       - run: nix run . -- check examples/age-18.json examples/age-17.json
+
+  macos:
+    name: macOS flake check
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix flake check
+      - run: nix build --no-link . .#playground
+      - run: |
+          bin="$(nix build --no-link --print-out-paths .)/bin/leanpact"
+          nix develop -c python3 -I scripts/check_playground.py "$bin"

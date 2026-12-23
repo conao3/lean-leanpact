@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 permissions: {}
 env:
-  VERSION_FILES: lakefile.toml Main.lean packaging/npm/package.json
+  VERSION_FILES: lakefile.toml Main.lean packaging/npm/package.json README.md
 defaults:
   run:
     shell: bash
@@ -72,7 +72,7 @@ jobs:
       matrix:
         include:
           - {os: ubuntu-24.04, target: linux-x64, suffix: ''}
-          - {os: macos-latest, target: macos-arm64, suffix: ''}
+          - {os: macos-15, target: macos-arm64, suffix: ''}
           - {os: windows-2025, target: windows-x64, suffix: '.exe'}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 60
@@ -100,9 +100,14 @@ jobs:
           test: 'true'
       - name: Archive and smoke-test the unpacked native CLI
         run: |
-          if [[ "$TARGET" == macos-arm64 ]]; then test "$(uname -m)" = arm64; fi
-          python -I packaging/release.py archive --version "$VERSION" --target "$TARGET" --binary ".lake/build/bin/leanpact$SUFFIX" --dir dist
-          python -I packaging/release.py smoke --version "$VERSION" --target "$TARGET" --dir dist
+          if [[ "$TARGET" == macos-arm64 ]]; then
+            test "$(uname -m)" = arm64
+            python3 -I scripts/check_playground.py ".lake/build/bin/leanpact"
+          fi
+          py=python3
+          if [[ "$TARGET" == windows-* ]]; then py=python; fi
+          "$py" -I packaging/release.py archive --version "$VERSION" --target "$TARGET" --binary ".lake/build/bin/leanpact$SUFFIX" --dir dist
+          "$py" -I packaging/release.py smoke --version "$VERSION" --target "$TARGET" --dir dist
       - uses: actions/upload-artifact@v7.0.2
         with:
           name: native-${{ matrix.target }}
@@ -132,7 +137,7 @@ jobs:
       - uses: actions/setup-node@v7.2.0
         with: {node-version: '24', package-manager-cache: false}
       - run: |
-          python3 -I packaging/release.py prepare --version "$VERSION" --dir dist --work "$RUNNER_TEMP"
+          python3 -I packaging/release.py prepare --version "$VERSION" --dir dist --work "$RUNNER_TEMP" --sha "$SHA"
           (cd dist && sha256sum -c SHA256SUMS)
           npm publish --dry-run --ignore-scripts --access public "./dist/conao3-leanpact-$VERSION.tgz"
           ruby -c dist/leanpact.rb
@@ -180,7 +185,7 @@ jobs:
           if not re.fullmatch(r'(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)', old): raise ValueError('Invalid source version')
           ns=list(map(int,old.split('.'))); i=['major','minor','patch'].index(os.environ['BUMP']); ns[i]+=1
           if ver != '.'.join(str(x if j<=i else 0) for j,x in enumerate(ns)): raise ValueError('Incorrect version increment')
-          for f,prefix in zip(files,['version = "', 'def version : String := "', '"version": "']):
+          for f,prefix in zip(files,['version = "', 'def version : String := "', '"version": "', 'rev = "v']):
               for c in [base, head]:
                   if not git('ls-tree',c,'--',f).startswith(b'100644 blob '): raise ValueError(f)
               original=git('show',base+':'+f); before=(prefix+old+'"').encode(); after=(prefix+ver+'"').encode()
@@ -203,11 +208,14 @@ jobs:
     env:
       VERSION: ${{ needs.check.outputs.version }}
     steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: v${{ needs.check.outputs.version }}
+          persist-credentials: false
       - uses: actions/download-artifact@v8.0.2
         with: {name: release-assets, path: dist}
       - uses: actions/setup-node@v7.2.0
         with: {node-version: '24', registry-url: 'https://registry.npmjs.org', package-manager-cache: false}
-      - run: npm install -g npm@latest
       - run: npm --version
       - name: Publish to npm
         run: |

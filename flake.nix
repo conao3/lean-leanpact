@@ -65,22 +65,39 @@
               mainProgram = "leanpact";
             };
           };
-        in
-        {
-          packages.default = leanpact;
-          packages.playground = pkgs.writeShellApplication {
+          playgroundSrc = pkgs.lib.fileset.toSource {
+            root = ./playground;
+            fileset = pkgs.lib.fileset.unions [
+              ./playground/server.py
+              ./playground/index.html
+              ./playground/lab.css
+              ./playground/lab.js
+            ];
+          };
+          playground = pkgs.writeShellApplication {
             name = "leanpact-playground";
             text = ''
-              exec ${pkgs.python3}/bin/python3 -I ${./playground}/server.py \
+              exec ${pkgs.python3}/bin/python3 -I ${playgroundSrc}/server.py \
                 --bin ${leanpact}/bin/leanpact "$@"
             '';
           };
+        in
+        {
+          packages.default = leanpact;
+          packages.playground = playground;
 
           apps.default = {
             type = "app";
             program = "${leanpact}/bin/leanpact";
             meta.description = "Run the leanpact CLI";
           };
+          apps.playground = {
+            type = "app";
+            program = "${playground}/bin/leanpact-playground";
+            meta.description = "Run the local leanpact browser playground";
+          };
+
+          checks.default = leanpact;
 
           treefmt = {
             projectRootFile = "flake.nix";
@@ -92,7 +109,6 @@
               pkgs.lean4
               pkgs.gnumake
               pkgs.nodejs_24
-              pkgs.git
               python
               inputs.leankeel.packages.${system}.default
               config.treefmt.build.wrapper

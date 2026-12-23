@@ -14,7 +14,8 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ('linux-x64', 'macos-arm64', 'windows-x64')
-VERSION_FILES = ('lakefile.toml', 'Main.lean', 'packaging/npm/package.json')
+VERSION_FILES = ('lakefile.toml', 'Main.lean', 'packaging/npm/package.json', 'README.md')
+VERSION_PREFIXES = ('version = "', 'def version : String := "', '"version": "', 'rev = "v')
 SEMVER = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
 
 def name(ver, target):
@@ -23,10 +24,11 @@ def name(ver, target):
     return f'leanpact-v{ver}-{target}.tar.gz'
 
 def versions(root=ROOT):
-    lake, lean, npm = (root / p for p in VERSION_FILES)
-    values = [re.findall(r'^version = "(' + SEMVER + ')"$', lake.read_text(), re.M),
-              re.findall(r'^def version : String := "(' + SEMVER + ')"$', lean.read_text(), re.M),
-              [json.loads(npm.read_text())['version']]]
+    lake, lean, npm, readme = (root / p for p in VERSION_FILES)
+    values = [re.findall(r'^version = "(' + SEMVER + ')"$', lake.read_text(encoding='utf-8'), re.M),
+              re.findall(r'^def version : String := "(' + SEMVER + ')"$', lean.read_text(encoding='utf-8'), re.M),
+              [json.loads(npm.read_text(encoding='utf-8'))['version']],
+              re.findall(r'^rev = "v(' + SEMVER + ')"$', readme.read_text(encoding='utf-8'), re.M)]
     if any(len(v) != 1 or v != values[0] for v in values):
         raise ValueError('Version metadata does not agree')
     return values[0][0]
@@ -37,7 +39,7 @@ def bump(kind, root=ROOT):
     i = ['major', 'minor', 'patch'].index(kind)
     parts[i] += 1
     new = '.'.join(str(x if j <= i else 0) for j, x in enumerate(parts))
-    for filename, prefix in zip(VERSION_FILES, ['version = "', 'def version : String := "', '"version": "']):
+    for filename, prefix in zip(VERSION_FILES, VERSION_PREFIXES):
         p = root / filename
         text = p.read_text(encoding='utf-8')
         needle = prefix + old + '"'
@@ -121,9 +123,21 @@ def smoke(ver, target, dest, tmp=None):
             if r.returncode != expected or json.loads(r.stdout)['result'] != ('incompatible' if expected else 'compatible'):
                 raise ValueError('Unexpected native result for '+command)
 
-def prepare(ver, dest, work):
+def resolve_git_head(git_head=None):
+    candidate = git_head or os.environ.get('SHA') or ''
+    if not candidate:
+        try:
+            candidate = subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True, stderr=subprocess.DEVNULL).strip()
+        except Exception:
+            candidate = ''
+    if candidate and not re.fullmatch(r'[0-9a-f]{40}', candidate):
+        raise ValueError(f'Invalid git commit SHA: {candidate}')
+    return candidate or None
+
+def prepare(ver, dest, work, git_head=None):
     if versions()!=ver:
         raise ValueError('Worktree version mismatch')
+    head_sha = resolve_git_head(git_head)
     sums = {}
     for target in TARGETS:
         n = name(ver, target)
@@ -134,6 +148,10 @@ def prepare(ver, dest, work):
     npm = work/'npm'
     shutil.copytree(ROOT/'packaging/npm', npm)
     shutil.copy(ROOT/'LICENSE', npm/'LICENSE')
+    if head_sha:
+        pkg_meta = json.loads((npm/'package.json').read_text(encoding='utf-8'))
+        pkg_meta['gitHead'] = head_sha
+        (npm/'package.json').write_text(json.dumps(pkg_meta, indent=2) + '\n', encoding='utf-8')
     (npm/'checksums.json').write_text(json.dumps(sums,indent=2)+'\n')
     subprocess.run(['npm.cmd' if os.name=='nt' else 'npm','pack','--ignore-scripts','--pack-destination',str(dest.resolve())],cwd=npm,check=True)
     formula = (ROOT/'packaging/homebrew/leanpact.rb.in').read_text().replace('@VERSION@',ver)
@@ -150,8 +168,9 @@ if __name__ == '__main__':
     p.add_argument('--binary',type=Path)
     p.add_argument('--dir',type=Path)
     p.add_argument('--work',type=Path)
+    p.add_argument('--sha')
     a = p.parse_args()
     if a.operation=='bump': print(bump(a.bump))
     elif a.operation=='archive': print(archive(a.target,a.binary,a.dir,a.version))
     elif a.operation=='smoke': smoke(a.version,a.target,a.dir,a.work)
-    elif a.operation=='prepare': prepare(a.version,a.dir,a.work)
+    elif a.operation=='prepare': prepare(a.version,a.dir,a.work,a.sha)

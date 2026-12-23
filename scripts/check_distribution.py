@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 from unittest.mock import patch
 import platform
+import re
 import shutil
 import subprocess
 import sys
@@ -19,8 +20,41 @@ spec = importlib.util.spec_from_file_location('release', ROOT / 'packaging/relea
 release = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(release)
 
+def check_workflows():
+    lock_text = (ROOT / '.github/workflows/actions.lock').read_text(encoding='utf-8')
+    locked = {}
+    current = None
+    in_workflows = False
+    for line in lock_text.splitlines():
+        if line.startswith('workflows:'):
+            in_workflows = True
+            continue
+        if in_workflows and line and not line.startswith(' '):
+            break
+        if not in_workflows:
+            continue
+        m_wf = re.match(r"^\s{4}'([^']+)':\s*$", line)
+        if m_wf:
+            current = m_wf.group(1)
+            locked[current] = []
+            continue
+        m_act = re.match(r"^\s{8}-\s+'([^']+)'\s*$", line)
+        if m_act and current:
+            locked[current].append(m_act.group(1))
+    wf_files = sorted((ROOT / '.github/workflows').glob('*.yml'))
+    assert {'.github/workflows/' + p.name for p in wf_files} == set(locked), locked
+    for wf in wf_files:
+        rel = '.github/workflows/' + wf.name
+        text = wf.read_text(encoding='utf-8')
+        used = sorted({m.group(1) for m in re.finditer(r'^\s*-\s*uses:\s*([^\s#]+)', text, re.M)})
+        assert used == sorted(locked[rel]), (rel, used, locked[rel])
+    rel_yml = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
+    assert 'VERSION_FILES: ' + ' '.join(release.VERSION_FILES) in rel_yml
+    assert 'macos-latest' not in rel_yml and 'npm@latest' not in rel_yml
+
 def main(binary):
     binary = Path(binary).resolve(strict=True)
+    check_workflows()
     target = {('Linux','x86_64'):'linux-x64', ('Darwin','arm64'):'macos-arm64',
               ('Windows','amd64'):'windows-x64',('Windows','x86_64'):'windows-x64'}[(platform.system(),platform.machine().lower())]
     npm = 'npm.cmd' if os.name == 'nt' else 'npm'
@@ -38,7 +72,15 @@ def main(binary):
         with patch.dict(os.environ, ELAN_HOME=str(elan), PATH=''):
             assert release.windows_lean() == proxy
         old=release.versions(sub)
-        assert release.bump('patch',sub) == old.rsplit('.',1)[0]+'.'+str(1+int(old.rsplit('.',1)[1]))
+        bumped = old.rsplit('.',1)[0]+'.'+str(1+int(old.rsplit('.',1)[1]))
+        assert release.bump('patch',sub) == bumped
+        assert f'rev = "v{bumped}"' in (sub / 'README.md').read_text(encoding='utf-8')
+        (sub / 'README.md').write_text((sub / 'README.md').read_text(encoding='utf-8').replace(f'rev = "v{bumped}"', 'rev = "v0.0.0"'), encoding='utf-8')
+        try:
+            release.versions(sub)
+            raise AssertionError('Expected README version drift to fail')
+        except ValueError:
+            pass
         print('OK: version-only patch and metadata agreement', flush=True)
         archive=release.archive(target,binary,t,ver)
         release.smoke(ver,target,t,tmp=t)
@@ -141,13 +183,17 @@ def main(binary):
             if platform_target!=target:
                 (t/release.name(ver,platform_target)).write_bytes(('synthetic package assembly fixture: '+platform_target).encode())
         stage=t/'release-staging'; stage.mkdir()
+        fake_head = 'a' * 40
         before = os.environ.copy()
         try:
             os.environ.update(env)
-            release.prepare(ver,t,stage)
+            release.prepare(ver,t,stage,git_head=fake_head)
         finally:
             os.environ.clear()
             os.environ.update(before)
+        with tarfile.open(t / f'conao3-leanpact-{ver}.tgz') as tf:
+            packed_pkg = json.loads(tf.extractfile('package/package.json').read().decode('utf-8'))
+            assert packed_pkg.get('gitHead') == fake_head, packed_pkg
         formula=(t/'leanpact.rb').read_text()
         assert '@VERSION@' not in formula and '@linux-x64@' not in formula and '@macos-arm64@' not in formula
         manifest=json.loads((stage/'npm'/'checksums.json').read_text())
