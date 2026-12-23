@@ -25,8 +25,33 @@
 
 # Does your new schema still accept every old request?
 
-leanpact compares two JSON Schemas, `old` and `new`, and answers one question:
-is every JSON instance accepted by `old` also accepted by `new`?
+Tightening a bound or adding an optional typed field can silently break clients
+that already send valid JSON. leanpact compares two JSON Schemas, `old` and
+`new`, and proves in Lean 4 whether every JSON instance accepted by `old` is
+still accepted by `new` (or hands you a concrete request that breaks).
+
+Suppose `old.json` requires `age >= 17` and `new.json` raises it to `18`:
+
+```json
+// old.json
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+  "properties": { "age": { "type": "integer", "minimum": 17 } }, "required": ["age"] }
+
+// new.json
+{ "$schema": "https://json-schema.org/draft/2020-12/schema", "type": "object",
+  "properties": { "age": { "type": "integer", "minimum": 18 } }, "required": ["age"] }
+```
+
+Run one command to check backward compatibility:
+
+```console
+$ npx @conao3/leanpact check old.json new.json
+incompatible: the old schema accepts this instance but the new schema rejects it
+counterexample: {"age":17}
+reason: number is below the inclusive minimum (new #/properties/age/minimum, instance #/age); expected: 18; actual: 17
+```
+
+Every comparison returns one of three verdicts:
 
 * **compatible**: proved, for the supported subset of JSON Schema 2020-12.
 * **incompatible**: you get a concrete JSON instance that `old` accepts and
@@ -43,29 +68,20 @@ request and points to `/properties/nickname/type`.
 [![Compare two editable schemas and inspect a breaking request](playground/preview.png)](docs/playground.md)
 
 Try it in your browser at [sample.conao3.com/leanpact/](https://sample.conao3.com/leanpact/),
-or run `nix run github:conao3/lean-leanpact#playground` and open
-[the local playground](http://127.0.0.1:8765/). Try **Both directions** to see values gained and lost, or **OpenAPI** to compare operations.
-The browser calls the same native Lean checker as the CLI.
+which runs the Lean checker compiled to WebAssembly inside a browser Web Worker
+with no server round trip. To run the native Lean CLI executable behind a local
+HTTP UI instead, run `nix run github:conao3/lean-leanpact#playground` and open
+[the local playground](http://127.0.0.1:8765/). Try **Both directions** to see
+values gained and lost, or **OpenAPI** to compare operations.
 
 Lean checks the soundness of the core verdicts and witnesses.
 See [what is proved](#what-is-proved) and [the trust boundary](#trust-boundary)
 for the distinction between the model and its input formats.
 
-## Use the Lean library
-
-Add the dependency to `lakefile.toml` with Lean 4.35.0, run `lake update`,
-then use `import Leanpact`.
-
-```toml
-[[require]]
-name = "leanpact"
-git = "https://github.com/conao3/lean-leanpact"
-rev = "v0.2.1"
-```
-
 ## Try the CLI
 
-Install from the npm registry with Node.js 22+ and tar available:
+Install from the npm registry with Node.js 22+ and `tar` available on supported
+prebuilt targets (`linux-x64`, `darwin-arm64`, `win32-x64`):
 
 ```sh
 npm install -g @conao3/leanpact
@@ -73,7 +89,9 @@ leanpact check old.json new.json
 ```
 
 For a one-off run, use `npx @conao3/leanpact --version`. On first use the
-package downloads and verifies the native binary from GitHub Releases.
+package downloads and verifies the SHA-256 checksum of the native binary from
+GitHub Releases. Other OS/CPU combinations (such as `linux-arm64` or
+`darwin-x64`) can build from source with Nix or Lake.
 See [CLI installation](docs/distribution.md#cli-installation) for offline
 archives, SHA256SUMS and the Homebrew formula.
 
@@ -223,6 +241,17 @@ Input errors (exit 3) are kept apart from `unknown` (exit 2), so a CI job can
 fail on broken input while treating `unknown` as a warning or a failure, as it
 prefers.
 
+When `result` is `"unknown"`, `reasonCode` classifies why no proof or
+counterexample was returned:
+
+| `reasonCode` | Meaning |
+| ------------ | ------- |
+| `unsupported-keyword` | A schema or instance uses a keyword, `$schema` dialect, or regex feature outside the verified subset (`unsupported.old` / `unsupported.new` list the JSON Pointers) |
+| `reference` | A `$ref`, `$dynamicRef`, or `$anchor` could not be resolved offline, crossed a nested `$id` resource boundary, or used recursion whose inclusion was not established |
+| `resource-limit` | Input or expansion exceeded a defensive limit (exponent, nesting depth, regex AST/quantifier bound, or total schema node budget) |
+| `witness-serialization` | A candidate counterexample could not be printed or failed round-trip JSON re-parsing and re-validation |
+| `inconclusive` | Both schemas translated into the verified model, but bounded search neither proved inclusion nor found a counterexample |
+
 ## Supported subset
 
 leanpact reads JSON Schema 2020-12. A schema may be `true`, `false`, or an
@@ -230,15 +259,33 @@ arbitrarily nested object using these keywords:
 
 | Category | Supported keywords |
 | -------- | ------------------ |
-| Types & values | `type` (string or array of unique types), `enum` (including empty `enum: []`, denoting the empty language) and `const` (arbitrary JSON values, including arrays and objects) |
+| Types & values | `type` (string or array of unique types), `enum` (including empty `enum: []`, denoting the empty language), `const` (arbitrary JSON values, including arrays and objects) |
 | Numbers | `minimum`, `maximum`, `exclusiveMinimum`, `exclusiveMaximum`, `multipleOf` (exact rationals; integer tightening such as `exclusiveMinimum: 0` ≡ `minimum: 1` is proved) |
-| Strings | `minLength`, `maxLength`, `pattern` (verified ECMA-262 regular-expression subset over Unicode `Char`: exact 25-codepoint `WhiteSpace ∪ LineTerminator` `\s`/`\S`, LineTerminator-excluding `.`, `\t`/`\n`/`\v`/`\f`/`\r`, class backspace `[\b]`, Unicode 17.0 `General_Category=Letter` (`\p{Letter}`/`\p{L}`/`\P{Letter}`/`\P{L}`), SyntaxCharacter identity escapes) |
+| Strings | `minLength`, `maxLength`, `pattern` (verified ECMA-262 regular-expression subset over Unicode `Char`; details below) |
 | Arrays | `minItems`, `maxItems`, `prefixItems`, `items`, `uniqueItems`, `contains`, `minContains`, `maxContains` |
-| Objects | `properties` (recursively nested), `patternProperties`, `required`, `additionalProperties` (including full `properties` + `patternProperties` + `additionalProperties` interaction), `minProperties`, `maxProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas` |
+| Objects | `properties` (recursively nested), `patternProperties`, `required`, `additionalProperties` (full interaction with `properties` + `patternProperties`), `minProperties`, `maxProperties`, `propertyNames`, `dependentRequired`, `dependentSchemas` |
 | Composition & conditionals | `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` |
-| References & scoping | Local JSON Pointer `$ref` (`#` and `#/...` with RFC 6901 `~0`/`~1` and URI percent-decoding), local `$anchor`, Draft 2020-12 `$dynamicRef`/`$dynamicAnchor` dynamic scopes, in-document embedded `$id` schema resources (RFC 3986 URI resolution), explicit offline `--registry` URI-to-schema maps (no network fetching), `$defs` / `definitions`, sibling keywords alongside `$ref`/`$dynamicRef`, nested `$id` resource scoping, and productive recursive `$ref`/`$dynamicRef` specialized at instance depth for `validate` and finite `const`/`enum` sources |
-| Unevaluated applicators | `unevaluatedProperties` and `unevaluatedItems` with Draft 2020-12 annotation tracking across `properties`, `patternProperties`, `additionalProperties`, `dependentSchemas`, `prefixItems`, `items`, `contains`, `allOf`, `anyOf`, `oneOf`, `if`/`then`/`else`, `$ref`, `$dynamicRef`, and nested `unevaluated*` |
-| Annotations (no validation effect) | `$schema` (2020-12 only), `$comment`, `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format` (annotation by default in 2020-12), `contentEncoding`, `contentMediaType`, `contentSchema`, and `x-*` extensions |
+| References & scoping | `$ref`, `$anchor`, `$dynamicRef`, `$dynamicAnchor`, `$id`, `$defs`, `definitions`, offline `--registry` maps, and guarded recursion (details below) |
+| Unevaluated applicators | `unevaluatedProperties` and `unevaluatedItems` with Draft 2020-12 annotation tracking across applicators, composition, conditionals, references, and nested `unevaluated*` |
+| Annotations (no validation effect) | `$schema` (2020-12 only), `$comment`, `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format` (annotation by default in 2020-12), `contentEncoding`, `contentMediaType`, `contentSchema`, `x-*` extensions |
+
+Details for `Strings` and `References & scoping`:
+
+* **Verified ECMA-262 `pattern` subset**: operates over Unicode `Char` with the
+  exact 25-codepoint `WhiteSpace ∪ LineTerminator` set for `\s`/`\S`,
+  LineTerminator-excluding `.`, escapes `\t`/`\n`/`\v`/`\f`/`\r`, class
+  backspace `[\b]`, Unicode 17.0 `General_Category=Letter`
+  (`\p{Letter}`/`\p{L}`/`\P{Letter}`/`\P{L}`), and `SyntaxCharacter` identity
+  escapes.
+* **References and resource scoping**: supports local JSON Pointer `$ref` (`#`
+  and `#/...` with RFC 6901 `~0`/`~1` and URI percent-decoding), local
+  `$anchor`, Draft 2020-12 `$dynamicRef`/`$dynamicAnchor` dynamic scopes,
+  in-document embedded `$id` schema resources (RFC 3986 URI resolution) with
+  nested `$id` scoping, explicit offline `--registry` URI-to-schema maps (no
+  network fetching), `$defs` / `definitions`, sibling keywords alongside
+  `$ref`/`$dynamicRef`, and productive recursive `$ref`/`$dynamicRef`
+  specialized at instance depth for `validate` and finite `const`/`enum`
+  sources.
 
 ### Conservative `unknown` boundaries
 
@@ -251,7 +298,7 @@ semantics it cannot prove. The following always return `unknown` (exit 2):
   lookaround (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`), word boundaries
   (`\b`, `\B` outside `[...]`), Unicode property escapes other than
   `General_Category=Letter` / `L` (e.g. `\p{Number}`), control/hex/unknown
-  escapes (`\c`, `\x`, `\u`, `\0`..`\9`, or any non-syntax letter escape — never
+  escapes (`\c`, `\x`, `\u`, `\0`..`\9`, or any non-syntax letter escape, never
   turned into literal letters), mid-pattern anchors, unescaped `{`/`}`/`]`
   outside classes, single quantifiers above `maxQuantifierRepeat = 64`, or
   nested quantifiers whose total AST size exceeds `maxRegexNodes = 1024`.
@@ -283,6 +330,18 @@ semantics it cannot prove. The following always return `unknown` (exit 2):
 Semantics follow 2020-12: `integer` is any number with a zero fractional part
 (`1.0` is an integer), numbers are compared exactly as rationals (no floating
 point), and string length counts Unicode scalar values.
+
+## Use the Lean library
+
+Add the dependency to `lakefile.toml` with Lean 4.35.0, run `lake update`,
+then use `import Leanpact`.
+
+```toml
+[[require]]
+name = "leanpact"
+git = "https://github.com/conao3/lean-leanpact"
+rev = "v0.2.1"
+```
 
 ## What is proved
 
@@ -406,12 +465,13 @@ theorem age_17_to_18 :
 theorem age_18_to_17_compatible : Compatible (ageSchema 18) (ageSchema 17)
 ```
 
-`make audit-axioms` checks that every theorem is listed in [`Audit.lean`](Audit.lean),
-that `#print axioms` reports only `propext`, `Classical.choice` and
+`make audit-axioms` checks via [`scripts/check_theorems.py`](scripts/check_theorems.py)
+that every public theorem is listed in [`Audit.lean`](Audit.lean) (151 audited
+theorems), that `#print axioms` reports only `propext`, `Classical.choice` and
 `Quot.sound` (snapshot in [`audit.expected`](audit.expected)), and runs
 [leankeel](https://github.com/conao3/rust-leankeel) to reject `sorry`, custom
-axioms, `unsafe`, `extern` and `implemented_by`. The sources are also searched
-for `sorry`, `admit`, `native_decide` and `axiom`.
+axioms, `unsafe`, `extern` and `implemented_by`. All Lean sources are also
+searched for `sorry`, `admit`, `native_decide`, `bv_decide` and `axiom`.
 
 ## Trust boundary
 
@@ -437,7 +497,8 @@ and are tested instead of proved:
   and serialization are outside the model.
 * **The CLI** (argument handling, files, exit codes), browser and CI adapters.
 
-To cover this boundary, [`scripts/check_cli.py`](scripts/check_cli.py) runs
+To cover this boundary (run `nix develop -c make check` to inspect the live
+counts for each suite), [`scripts/check_cli.py`](scripts/check_cli.py) runs
 the built CLI and cross-checks it with an independent validator,
 [python-jsonschema](https://github.com/python-jsonschema/jsonschema)
 (`Draft202012Validator`, 4.26.0 from nixpkgs) and Node.js (ECMA-262 regex
@@ -445,7 +506,7 @@ engine, including full `0x0000..0x10FFFF` verification of
 [`Leanpact/UnicodeLetter.lean`](Leanpact/UnicodeLetter.lean) against
 `/\p{Letter}/u`): every counterexample must be valid under OLD and invalid
 under NEW, and every `compatible` verdict is fuzzed with thousands of generated
-instances across 79 schema pairs and 12 CLI example cases.
+instances across schema pairs, CLI example cases, and flag/boundary checks.
 [`scripts/check_suite.py`](scripts/check_suite.py) runs all 1,190 pinned
 official Draft 2020-12 cases from
 [JSON-Schema-Test-Suite](https://github.com/json-schema-org/JSON-Schema-Test-Suite)
@@ -456,17 +517,18 @@ mode (`leanpact check` with each test instance as a singleton `const` source) an
 and zero `check` vs `validate` mismatches: **1,190 / 1,190** decisive passes,
 **0** `unknown_unsupported`, **0** `unknown_subsumption`, and **0** wrong
 answers or errors in both modes.
-[`scripts/check_changes.py`](scripts/check_changes.py) separately checks 29
-directional comparisons, including changes to open and closed objects,
+[`scripts/check_changes.py`](scripts/check_changes.py) separately checks
+directional application comparisons, including changes to open and closed objects,
 recursive fields, conditionals, numeric bounds and regular expressions.
 The [integer](scripts/check_integer.py), [minimum](scripts/check_minimal.py)
 and [bidirectional](scripts/check_diff.py) suites cross-check actual CLI
 results against independent validation and minimum-cost calculations.
-[`Tests.lean`](Tests.lean) adds 151 parser, semantics, and verdict cases,
-including boundary, ECMA-262 regex, Unicode `\p{Letter}`, `$id`/`$ref`/`$anchor`/
-`$dynamicRef`/`$dynamicAnchor`, productive vs nonproductive recursion,
-`unevaluated*` composition, `Accepts_jsonEq` key-order invariance,
-expansion-budget, empty `enum`, extreme-exponent, and malformed inputs.
+[`Tests.lean`](Tests.lean) adds unit parser, semantics, and verdict cases
+(152 cases plus registry/depth checks), including boundary, ECMA-262 regex,
+Unicode `\p{Letter}`, `$id`/`$ref`/`$anchor`/`$dynamicRef`/`$dynamicAnchor`,
+productive vs nonproductive recursion, `unevaluated*` composition,
+`Accepts_jsonEq` key-order invariance, expansion-budget, empty `enum`,
+extreme-exponent, and malformed inputs.
 
 ## The name
 

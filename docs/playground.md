@@ -79,8 +79,10 @@ mount private repositories into the service. The process limits are defensive
 bounds, **not** a privilege sandbox. Do not log request bodies at the proxy.
 A server operator can see submissions just like any other HTTP service; use
 the local version for private schemas. Static hosting alone, including GitHub
-Pages, cannot execute the native checker. There is no simulated browser-only
-fallback or prepublished endpoint.
+Pages, cannot execute this native-CLI backend directly. For a separate
+zero-install browser demo that runs the Lean checker compiled to WebAssembly
+inside a Web Worker (with no Python backend), visit
+<https://sample.conao3.com/leanpact/>.
 
 ## Transport and limits
 

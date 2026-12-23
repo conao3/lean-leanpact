@@ -5,12 +5,26 @@ Install the [CLI from npm](#cli-installation) or use the Action in CI.
 
 ## Check pull requests
 
-Pin the reusable Action to a reviewed full commit SHA. It fetches a versioned
-archive from this repository and checks its SHA-256 before execution. For
-independent pinning, set `sha256` to the expected digest for the runner's
-platform, recorded in the release's SHA256SUMS. Without a pin, the archive and
-manifest share GitHub Release as their root of trust. Use GitHub-hosted runners
-for comparisons of untrusted PRs.
+Pin the reusable Action to a reviewed full commit SHA. At runtime it fetches the
+versioned native archive for the runner platform (`linux-x64`, `macos-arm64`, or
+`windows-x64`) from this repository's GitHub Releases and verifies its SHA-256
+before execution.
+
+- **Default verification (`sha256` omitted)**: source checkouts keep
+  `packaging/npm/checksums.json` empty (`{}`) so release tags remain pure source
+  commits. When `sha256` is not specified, the Action downloads `SHA256SUMS`
+  from the same GitHub Release `vX.Y.Z` as the archive. This detects transport
+  corruption, while both the archive and its digest share the GitHub Release as
+  their root of trust (unlike the published `@conao3/leanpact` npm tarball,
+  which embeds `checksums.json` at publish time).
+- **Independent binary pinning (`sha256` set)**: to decouple the binary digest
+  from GitHub Release assets, fetch `SHA256SUMS` out of band from release
+  `vX.Y.Z`, audit or verify the target archive
+  (`leanpact-vX.Y.Z-linux-x64.tar.gz`, `leanpact-vX.Y.Z-macos-arm64.tar.gz`, or
+  `leanpact-vX.Y.Z-windows-x64.tar.gz`), and pass its 64-character lowercase hex
+  digest via `sha256` (each runner OS/CPU target uses its own digest).
+
+Use GitHub-hosted runners for comparisons of untrusted PRs.
 
 Example for one file in a repository (read-only token):
 

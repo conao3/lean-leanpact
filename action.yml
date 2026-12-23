@@ -13,7 +13,7 @@ inputs:
   version:
     description: Exact release version X.Y.Z (defaults to the action version)
   sha256:
-    description: Optional independently pinned SHA-256 of the native release archive
+    description: Independently pinned 64-hex SHA-256 of the runner platform's native release archive; when omitted, fetches SHA256SUMS from the same GitHub Release
   comment:
     description: Post or update a single comment on same-repository pull requests
     default: 'false'
