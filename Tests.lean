@@ -553,8 +553,38 @@ def cases : List Case := [
   { name := "invalid child schema in definitions at depth 0 is error",
     old := "{\"const\":1}",
     new := "{\"definitions\":{\"bad\":{\"type\":\"bad\"}}}",
-    status := .error }
+    status := .error },
+  { name := "pre-parse deep JSON nesting returns unknown without stack overflow",
+    old := "{\"const\":1}",
+    new := String.ofList (List.replicate 5000 '[') ++ String.ofList (List.replicate 5000 ']'),
+    status := .unknown }
 ]
+
+def runRegistryChecks : IO Bool := do
+  let mut ok := true
+  let checkFail (label : String) := do
+    IO.eprintln s!"FAIL {label}"
+    pure false
+  match parseRegistry "{\"https://example.test/int.json#\":{\"type\":\"integer\"}}" with
+  | .ok (reg, unsup) =>
+    if !unsup.isEmpty then ok ← checkFail "registry trailing # reported unsupported"
+    else
+      let o := runCheckWith reg "{\"const\":7}" "{\"$ref\":\"https://example.test/int.json\"}"
+      if o.status != .compatible then ok ← checkFail "registry trailing # resolution failed"
+  | .error e => ok ← checkFail s!"registry trailing # parse error: {e}"
+  match parseRegistry "{\"https://example.test/a\":true,\"https://example.test/a#\":true}" with
+  | .ok _ => ok ← checkFail "duplicate normalized registry key should fail"
+  | .error _ => pure ()
+  match parseRegistry "{\"https://example.test/a\":true,\"https://example.test/a\":false}" with
+  | .ok _ => ok ← checkFail "duplicate raw registry key should fail"
+  | .error _ => pure ()
+  match parseRegistry "{\"https://example.test/a#frag\":true}" with
+  | .ok _ => ok ← checkFail "non-empty fragment registry key should fail"
+  | .error _ => pure ()
+  let deepInst := String.ofList (List.replicate 5000 '[') ++ String.ofList (List.replicate 5000 ']')
+  if (runValidate "true" deepInst).status != .unknown then
+    ok ← checkFail "deep instance should return unknown"
+  return ok
 
 def runCase (c : Case) : IO Bool := do
   let o := runCheck c.old c.new
@@ -569,5 +599,6 @@ def main : IO UInt32 := do
   let mut failed := 0
   for c in cases do
     unless ← runCase c do failed := failed + 1
+  unless ← runRegistryChecks do failed := failed + 1
   IO.println s!"{cases.length - failed}/{cases.length} cases passed"
   pure (if failed = 0 then 0 else 1)

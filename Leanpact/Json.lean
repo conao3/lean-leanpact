@@ -86,6 +86,70 @@ def sanitizeExtremeExponents (text : String) : Option String :=
   let cs := text.toList
   go (cs.length + 1) cs false false [] false
 
+/-- Scan raw JSON text (respecting string literals and backslash escapes) and return
+`true` as soon as the unquoted `{` / `[` nesting depth exceeds `limit`. Because ASCII
+delimiter bytes never occur inside multi-byte UTF-8 sequences, scanning UTF-8 bytes
+directly avoids allocating a `List Char` or overflowing the stack in `Lean.Json.parse`. -/
+def rawJsonDepthExceeded (limit : Nat) (text : String) : Bool := Id.run do
+  let bs := text.toUTF8
+  let mut depth : Nat := 0
+  let mut inStr := false
+  let mut escaped := false
+  for i in [0 : bs.size] do
+    let b := bs[i]!
+    if inStr then
+      if escaped then
+        escaped := false
+      else if b == 0x5c then
+        escaped := true
+      else if b == 0x22 then
+        inStr := false
+    else
+      if b == 0x22 then
+        inStr := true
+      else if b == 0x7b || b == 0x5b then
+        depth := depth + 1
+        if depth > limit then
+          return true
+      else if b == 0x7d || b == 0x5d then
+        depth := depth - 1
+  return false
+
+/-- Reject duplicate keys at the top-level JSON object (`depth == 1`) before
+`Lean.Json.parse` collapses object entries, without restricting nested schema objects. -/
+def checkTopLevelJsonKeys (text : String) : Except String Unit := do
+  let mut seen : Std.HashSet String := ∅
+  let mut depth : Nat := 0
+  let mut quoted := false
+  let mut escaped := false
+  let mut raw := ""
+  let mut last : Option String := none
+  for c in text.toList do
+    if quoted then
+      if depth == 1 then raw := raw.push c
+      if escaped then escaped := false
+      else if c == '\\' then escaped := true
+      else if c == '"' then
+        quoted := false
+        if depth == 1 then last := some raw
+    else if c.isWhitespace then continue
+    else if c == '"' then
+      quoted := true
+      raw := if depth == 1 then "\"" else ""
+      last := none
+    else
+      if c == ':' && depth == 1 then
+        if let some key := last then
+          let .ok (.str k) := Json.parse key | throw "invalid JSON key"
+          if seen.contains k then throw s!"duplicate URI key '{k}'"
+          seen := seen.insert k
+      if c == '{' || c == '[' then
+        depth := depth + 1
+      else if c == '}' || c == ']' then
+        depth := depth - 1
+      last := none
+  return ()
+
 /-- Check whether a parsed `Json` value exceeds nesting depth `limit` without
 converting numbers to `Rat`. -/
 def jsonDepthExceeded : Nat → Json → Bool
@@ -602,12 +666,38 @@ private def collectResources (fuel : Nat) (baseUri : String) (path : String) (j 
       here ++ sub
     | _ => []
 
+/-- Normalize one offline registry URI key by stripping a trailing empty `#` fragment.
+Rejects empty keys and keys carrying a non-empty URI fragment. -/
+def normalizeRegistryKey (rawUri : String) : Except String String :=
+  match splitFirstChar rawUri '#' with
+  | (base, none) | (base, some "") =>
+    if base.isEmpty then throw "URI key must not be empty"
+    else pure base
+  | (_, some _) =>
+    throw s!"URI key '{rawUri}' must not contain a non-empty fragment"
+
+/-- Normalize all offline registry entries and reject duplicate normalized URIs. -/
+def normalizeRegistry (registry : List (String × Json)) : Except String (List (String × Json)) := do
+  let mut seen : Std.HashSet String := ∅
+  let mut out : List (String × Json) := []
+  for (rawUri, doc) in registry do
+    let normUri ← normalizeRegistryKey rawUri
+    if seen.contains normUri then
+      throw s!"duplicate normalized URI key '{normUri}'"
+    seen := seen.insert normUri
+    out := (normUri, doc) :: out
+  return out.reverse
+
 /-- Build the complete offline resource registry from the root document and any
 explicitly supplied `(retrievalUri, schemaJson)` entries. -/
 private def buildResources (rootDoc : Json) (registry : List (String × Json)) :
     List ResourceEntry :=
   let fromRoot := collectResources maxSchemaDepth "" "#" rootDoc
-  let fromReg := registry.flatMap fun (regUri, regDoc) =>
+  let fromReg := registry.flatMap fun (rawRegUri, regDoc) =>
+    let regUri :=
+      match splitFirstChar rawRegUri '#' with
+      | (base, some "") => base
+      | _ => rawRegUri
     let regPath := s!"reg:{regUri}#"
     let collected := collectResources maxSchemaDepth regUri regPath regDoc
     let (hasTopId, regBaseUri) :=
@@ -1138,6 +1228,10 @@ independent of instance depth. Returns the schema together with any unsupported
 keyword paths. -/
 def parseSchemaWith (j : Json) (registry : List (String × Json) := [])
     (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
+  let registry ←
+    match normalizeRegistry registry with
+    | .ok norm => pure norm
+    | .error e => throw s!"registry: {e}"
   let resources := buildResources j registry
   -- Preflight full unspecialized syntax (including `$defs`/`definitions` children
   -- and any explicit registry schemas) so invalid schemas always return error

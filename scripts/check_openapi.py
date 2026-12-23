@@ -180,6 +180,125 @@ def check_yaml():
                  "{type: *kind}", "{type: &kind string}", "{type: 'string}", "{type: string, <<: *schema}"):
         check(new.replace("{type: string}", flow), new, "unknown")
 
+    # GC-01: Extreme exponent in YAML after a comment containing '"' must return unknown quickly,
+    # while hex-like comments and quoted strings looking like exponents must pass.
+    yaml_dos = (
+        '# "\n'
+        "openapi: 3.1.0\n"
+        "info:\n"
+        "  title: DoS\n"
+        "  version: '1.0'\n"
+        "paths:\n"
+        "  /pets:\n"
+        "    post:\n"
+        "      requestBody:\n"
+        "        content:\n"
+        "          application/json:\n"
+        "            schema:\n"
+        "              type: number\n"
+        "              minimum: 1e100000\n"
+        "      responses:\n"
+        "        '200':\n"
+        "          description: ok\n"
+    )
+    r_dos = check(yaml_dos, new, "unknown")
+    assert "exponent exceeds limit" in r_dos["message"], r_dos
+
+    yaml_safe_exp = (
+        "# commit 1e99999\n"
+        "openapi: 3.1.0\n"
+        "info:\n"
+        "  title: '1e99999'\n"
+        "  version: '1.0'\n"
+        "paths:\n"
+        "  /v1/items/1e99999:\n"
+        "    get:\n"
+        "      responses:\n"
+        "        '200':\n"
+        "          description: ok\n"
+    )
+    check(yaml_safe_exp, yaml_safe_exp, "compatible")
+
+    # GC-05: Quoted mapping keys containing ':' and quoted sequence items containing ': ' or trailing ':'.
+    yaml_quoted_colon = (
+        "openapi: 3.1.0\n"
+        "info:\n"
+        "  title: QuotedColon\n"
+        "  version: '1.0'\n"
+        "paths:\n"
+        '  "/pets:cancel":\n'
+        "    post:\n"
+        "      requestBody:\n"
+        "        content:\n"
+        "          application/json:\n"
+        "            schema:\n"
+        "              type: string\n"
+        "              enum:\n"
+        '                - "status: active"\n'
+        "                - 'note:'\n"
+        "      responses:\n"
+        "        '200':\n"
+        "          description: ok\n"
+    )
+    json_quoted_colon = {
+        "openapi": "3.1.0",
+        "info": {"title": "QuotedColon", "version": "1.0"},
+        "paths": {
+            "/pets:cancel": {
+                "post": {
+                    "requestBody": {
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "string",
+                                    "enum": ["status: active", "note:"],
+                                }
+                            }
+                        }
+                    },
+                    "responses": {"200": {"description": "ok"}},
+                }
+            }
+        },
+    }
+    check(yaml_quoted_colon, json_quoted_colon, "compatible")
+    check(json_quoted_colon, yaml_quoted_colon, "compatible")
+
+    # GC-10: Root-level Flow YAML and JSON nesting depth limit (> 128 levels -> unknown, exit 2).
+    flow_root = "{openapi: 3.1.0, info: {title: T, version: '1.0'}, paths: {}}"
+    empty_json = {"openapi": "3.1.0", "info": {"title": "T", "version": "1.0"}, "paths": {}}
+    check(flow_root, empty_json, "compatible")
+    check(empty_json, flow_root, "compatible")
+    deep_json = '{"a":' * 140 + "1" + "}" * 140
+    check(deep_json, empty_json, "unknown")
+
+    # FB-25: Self-referential $ref, mutually recursive $ref, and deeply nested YAML termination.
+    self_ref = doc({"$ref": "#/components/schemas/Node"})
+    self_ref["components"] = {
+        "schemas": {
+            "Node": {
+                "type": "object",
+                "properties": {"next": {"$ref": "#/components/schemas/Node"}},
+            }
+        }
+    }
+    check(self_ref, doc({"type": "object"}), "unknown")
+
+    mutual_ref = doc({"$ref": "#/components/schemas/Even"})
+    mutual_ref["components"] = {
+        "schemas": {
+            "Even": {"type": "object", "properties": {"odd": {"$ref": "#/components/schemas/Odd"}}},
+            "Odd": {"type": "object", "properties": {"even": {"$ref": "#/components/schemas/Even"}}},
+        }
+    }
+    check(mutual_ref, doc({"type": "object"}), "unknown")
+
+    deep_yaml_lines = ["openapi: 3.1.0", "info:", "  title: Deep", "  version: '1.0'", "paths:"]
+    for idx in range(110):
+        deep_yaml_lines.append("  " * (idx + 1) + f"k{idx}:")
+    deep_yaml_lines.append("  " * 111 + "leaf: 1")
+    check("\n".join(deep_yaml_lines) + "\n", empty_json, "unknown")
+
 
 def main():
     pos, zero = ({"type": "integer", "minimum": x} for x in (1, 0))

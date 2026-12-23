@@ -52,23 +52,35 @@ Guards extreme numeric exponents and excessive JSON nesting depth before/after
 `Json.parse`, reporting resource limits via the unsupported array (exit 2) while
 malformed JSON or non-object registries remain errors (exit 3). -/
 def parseRegistry (text : String) : Except String (List (String × Json) × Array String) := do
-  match JsonFront.sanitizeExtremeExponents text with
-  | some sanitized =>
-    match Json.parse sanitized with
-    | .ok (.obj _) =>
-      pure ([], #[s!"registry: # (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
-    | .ok _ => throw "registry: expected a JSON object mapping URIs to schemas"
-    | .error e => throw s!"registry: invalid JSON: {e}"
-  | none =>
-    let j ← match Json.parse text with
-      | .ok j => pure j
+  if JsonFront.rawJsonDepthExceeded maxDepth text then
+    pure ([], #[s!"registry: # (JSON nesting depth exceeds limit {maxDepth})"])
+  else
+    match JsonFront.sanitizeExtremeExponents text with
+    | some sanitized =>
+      match Json.parse sanitized with
+      | .ok (.obj kvs) =>
+        if let .error e := JsonFront.checkTopLevelJsonKeys sanitized then
+          throw s!"registry: {e}"
+        if let .error e := JsonFront.normalizeRegistry kvs.toList then
+          throw s!"registry: {e}"
+        pure ([], #[s!"registry: # (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
+      | .ok _ => throw "registry: expected a JSON object mapping URIs to schemas"
       | .error e => throw s!"registry: invalid JSON: {e}"
-    if JsonFront.jsonDepthExceeded maxDepth j then
-      pure ([], #[s!"registry: # (JSON nesting depth exceeds limit {maxDepth})"])
-    else
-      match j with
-      | .obj kvs => pure (kvs.toList, #[])
-      | _ => throw "registry: expected a JSON object mapping URIs to schemas"
+    | none =>
+      let j ← match Json.parse text with
+        | .ok j => pure j
+        | .error e => throw s!"registry: invalid JSON: {e}"
+      if JsonFront.jsonDepthExceeded maxDepth j then
+        pure ([], #[s!"registry: # (JSON nesting depth exceeds limit {maxDepth})"])
+      else
+        match j with
+        | .obj kvs =>
+          if let .error e := JsonFront.checkTopLevelJsonKeys text then
+            throw s!"registry: {e}"
+          match JsonFront.normalizeRegistry kvs.toList with
+          | .ok norm => pure (norm, #[])
+          | .error e => throw s!"registry: {e}"
+        | _ => throw "registry: expected a JSON object mapping URIs to schemas"
 
 /-- Parse one schema document with an optional offline URI-to-schema registry
 and optional instance-depth specialization. Resource limits (extreme numeric
@@ -77,24 +89,27 @@ unsupported list) rather than malformed-input errors, while syntactically
 invalid JSON or invalid schemas remain errors. -/
 def loadSchemaWith (label text : String) (registry : List (String × Json) := [])
     (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
-  -- Guard extreme numeric exponents (both positive like `1e10001` and negative
-  -- like `1e-10001`) BEFORE `Json.parse` allocates huge integers.
-  match JsonFront.sanitizeExtremeExponents text with
-  | some sanitized =>
-    match Json.parse sanitized with
-    | .ok _ =>
-      pure (Schema.top, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
-    | .error e => throw s!"{label}: invalid JSON: {e}"
-  | none =>
-    let j ← match Json.parse text with
-      | .ok j => pure j
+  if JsonFront.rawJsonDepthExceeded maxDepth text then
+    pure (Schema.top, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+  else
+    -- Guard extreme numeric exponents (both positive like `1e10001` and negative
+    -- like `1e-10001`) BEFORE `Json.parse` allocates huge integers.
+    match JsonFront.sanitizeExtremeExponents text with
+    | some sanitized =>
+      match Json.parse sanitized with
+      | .ok _ =>
+        pure (Schema.top, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
       | .error e => throw s!"{label}: invalid JSON: {e}"
-    if JsonFront.jsonDepthExceeded maxDepth j then
-      pure (Schema.top, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
-    else
-      match JsonFront.parseSchemaWith j registry instanceDepth? with
-      | .ok r => pure r
-      | .error e => throw s!"{label}: invalid schema: {e}"
+    | none =>
+      let j ← match Json.parse text with
+        | .ok j => pure j
+        | .error e => throw s!"{label}: invalid JSON: {e}"
+      if JsonFront.jsonDepthExceeded maxDepth j then
+        pure (Schema.top, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+      else
+        match JsonFront.parseSchemaWith j registry instanceDepth? with
+        | .ok r => pure r
+        | .error e => throw s!"{label}: invalid schema: {e}"
 
 /-- Parse one standalone schema document (no external registry, no depth specialization). -/
 def loadSchema (label text : String) : Except String (Schema × Array String) :=
@@ -102,22 +117,25 @@ def loadSchema (label text : String) : Except String (Schema × Array String) :=
 
 /-- Parse one JSON instance document for direct `validate` execution. -/
 def loadInstance (label text : String) : Except String (JVal × Array String) := do
-  match JsonFront.sanitizeExtremeExponents text with
-  | some sanitized =>
-    match Json.parse sanitized with
-    | .ok _ =>
-      pure (.null, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
-    | .error e => throw s!"{label}: invalid JSON: {e}"
-  | none =>
-    let j ← match Json.parse text with
-      | .ok j => pure j
+  if JsonFront.rawJsonDepthExceeded maxDepth text then
+    pure (.null, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+  else
+    match JsonFront.sanitizeExtremeExponents text with
+    | some sanitized =>
+      match Json.parse sanitized with
+      | .ok _ =>
+        pure (.null, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
       | .error e => throw s!"{label}: invalid JSON: {e}"
-    if JsonFront.jsonDepthExceeded maxDepth j then
-      pure (.null, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
-    else
-      match (JsonFront.parseJValP "#" j).run {} with
-      | .ok (v, st) => pure (v, st.unsupported)
-      | .error e => throw s!"{label}: invalid instance: {e}"
+    | none =>
+      let j ← match Json.parse text with
+        | .ok j => pure j
+        | .error e => throw s!"{label}: invalid JSON: {e}"
+      if JsonFront.jsonDepthExceeded maxDepth j then
+        pure (.null, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+      else
+        match (JsonFront.parseJValP "#" j).run {} with
+        | .ok (v, st) => pure (v, st.unsupported)
+        | .error e => throw s!"{label}: invalid instance: {e}"
 
 /-- Directly translate `schemaText` and `instanceText` (using an explicit offline
 registry when supplied, and specializing productive recursive `$ref`/`$dynamicRef`

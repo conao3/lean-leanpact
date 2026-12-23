@@ -461,6 +461,51 @@ def check_errors(binary):
         code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_deep), str(const1), str(const1))
         if code != 2 or json.loads(stdout)["result"] != "unknown":
             fail(f"registry excessive nesting should be unknown (2): exit={code} {stdout!r}")
+
+        # FB-02: Very deep nesting (200,000 levels) must fail closed as unknown (2) before Json.parse stack overflow
+        very_deep = td_p / "very-deep.json"
+        very_deep.write_text("[" * 200000 + "]" * 200000)
+        code, stdout, _ = run(binary, "check", "--json", str(const1), str(very_deep))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"200k-deep schema check should be unknown (2): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "validate", "--json", str(const1), str(very_deep))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"200k-deep instance validate should be unknown (2): exit={code} {stdout!r}")
+        reg_very_deep = td_p / "reg-very-deep.json"
+        reg_very_deep.write_text('{"https://example.test/x":' + "[" * 200000 + "]" * 200000 + "}")
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_very_deep), str(const1), str(const1))
+        if code != 2 or json.loads(stdout)["result"] != "unknown":
+            fail(f"200k-deep registry check should be unknown (2): exit={code} {stdout!r}")
+
+        # GC-06: --registry trailing '#' key normalization and duplicate/fragment key rejection
+        reg_hash = td_p / "reg-hash.json"
+        reg_hash.write_text(json.dumps({"https://example.test/int.json#": {"type": "integer"}}))
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_hash), str(const1), str(rem_ref))
+        if code != 0 or json.loads(stdout)["result"] != "compatible":
+            fail(f"registry trailing '#' key resolution failed: exit={code} {stdout!r}")
+
+        for bad_reg_name, bad_reg_text in [
+            ("reg-dup-norm.json", '{"https://example.test/int.json":{"type":"integer"},"https://example.test/int.json#":{"type":"integer"}}'),
+            ("reg-dup-raw.json", '{"https://example.test/int.json":{"type":"integer"},"https://example.test/int.json":{"type":"string"}}'),
+            ("reg-nonempty-frag.json", '{"https://example.test/int.json#sub":{"type":"integer"}}'),
+        ]:
+            bad_reg_p = td_p / bad_reg_name
+            bad_reg_p.write_text(bad_reg_text)
+            code, stdout, _ = run(binary, "check", "--json", "--registry", str(bad_reg_p), str(const1), str(rem_ref))
+            if code != 3 or json.loads(stdout)["result"] != "error":
+                fail(f"{bad_reg_name} should return error (3): exit={code} {stdout!r}")
+
+        # FB-17: Non-regular files (directories) and >16 MiB inputs must return error (3)
+        code, stdout, _ = run(binary, "check", "--json", str(td_p), str(const1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"directory input should return error (3): exit={code} {stdout!r}")
+
+        oversized = td_p / "oversized.json"
+        oversized.write_bytes(b'{"const":"' + (b"a" * (16 * 1024 * 1024)) + b'"}')
+        code, stdout, _ = run(binary, "check", "--json", str(oversized), str(const1))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f">16 MiB input should return error (3): exit={code} {stdout!r}")
+        oversized.unlink()
     code, stdout, _ = run(binary, "check", "--json", str(EXAMPLES / "unsupported-regex.json"), ex)
     out = json.loads(stdout)
     if code != 2 or out["result"] != "unknown":

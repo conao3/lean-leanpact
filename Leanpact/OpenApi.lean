@@ -107,11 +107,22 @@ private def emptyObj := Json.mkObj []
 
 private def parseDoc (p s : String) : M Json := do
   if s.utf8ByteSize > 2097152 then unknown s!"{p}: exceeds 2 MiB input limit"
-  if (JsonFront.sanitizeExtremeExponents s).isSome then unknown s!"{p}: number exponent exceeds limit"
-  let t := s.trimAscii
-  if t.startsWith "{" || t.startsWith "[" then
-    if let .error e := Yaml.checkJsonKeys s then bad s!"{p}: {e}"
-    match Json.parse s with | .ok j => pure j | .error e => bad s!"{p}: invalid JSON: {e}"
+  let t := s.trimAscii.toString
+  let isFlowYaml :=
+    t.startsWith "{" &&
+    let after := (t.drop 1).trimAscii.toString
+    !after.isEmpty && !after.startsWith "}" && !after.startsWith "\""
+  if (t.startsWith "{" || t.startsWith "[") && !isFlowYaml then
+    match Yaml.checkJsonKeys s with
+    | .error (.depthLimit e) => unknown s!"{p}: {e}"
+    | .error (.invalid e) => bad s!"{p}: {e}"
+    | .ok () => pure ()
+    if let some sanitized := JsonFront.sanitizeExtremeExponents s then
+      match Json.parse sanitized with
+      | .ok _ => unknown s!"{p}: number exponent exceeds limit"
+      | .error e => bad s!"{p}: invalid JSON: {e}"
+    else
+      match Json.parse s with | .ok j => pure j | .error e => bad s!"{p}: invalid JSON: {e}"
   else
     match Yaml.parse s with | .ok j => pure j | .error e => unknown s!"{p}: {e}"
 
@@ -176,51 +187,54 @@ private def normalize30 (j : Json) (p : String) : M Json := do
 
 /-- Expand reachable local component references. In 3.1 schema siblings apply conjunctively.
 Cycles, scope-changing keywords and direction-sensitive annotations fail closed. -/
-private partial def expand (doc j : Json) (p : String) (seen : List String) (depth : Nat) :
-    StateT Nat M Json := do
-  let n ← MonadState.get
-  if n >= 12000 || depth >= 96 then liftM (unknown s!"{p}: schema expansion limit reached")
-  MonadState.set (n+1)
-  let j ← if is30 doc then liftM (normalize30 j p) else pure j
-  match j with
-  | .obj m =>
-    let mut out := []
-    for (k,v) in m.toList do
-      if ["$id","$dynamicRef","$anchor","$dynamicAnchor","readOnly","writeOnly","discriminator",
-          "xml","nullable","$vocabulary"].contains k then
-        liftM (unknown s!"{p}/{k}: unsupported direction-dependent keyword, dialect, or reference scope")
-      if ["$ref","example","externalDocs"].contains k then continue
-      let mut val := v
-      if eachSchemaKey k then
-        if let .obj fields := v then
-          let mut ps := []
-          for (name,s) in fields.toList do
-            ps := (name, ← expand doc s (p ++ "/" ++ k ++ "/" ++ name) seen (depth+1)) :: ps
-          val := Json.mkObj ps
-      else if arraySchemaKey k then
-        if let .arr arr := v then
-          let mut xs := #[]
-          for s in arr do xs := xs.push (← expand doc s (p ++ "/" ++ k) seen (depth+1))
-          val := .arr xs
-      else if oneSchemaKey k && !(k == "additionalProperties" && v.getBool?.isOk) then
-        val ← expand doc v (p ++ "/" ++ k) seen (depth+1)
-      out := (k,val) :: out
-    if let some r := at? j "$ref" then
-      let ref ← liftM (str r p)
-      if seen.contains ref then liftM (unknown s!"{p}: recursive schema reference {ref}")
-      let dest ← liftM (target doc "schemas" ref p)
-      let sub ← expand doc dest ref (ref::seen) (depth+1)
-      if out.isEmpty then return sub
-      -- A sibling unevaluated* must see annotations from the referenced schema.
-      -- Rewriting it as a separate allOf branch would lose those annotations.
-      if (at? j "unevaluatedProperties").isSome || (at? j "unevaluatedItems").isSome then
-        liftM (unknown s!"{p}: unevaluated sibling of component reference")
-      return Json.mkObj [("allOf",Json.arr #[sub,Json.mkObj out])]
-    return Json.mkObj out
-  | _ => return j
+private def expand (doc j : Json) (p : String) (seen : List String) (fuel : Nat) :
+    StateT Nat M Json :=
+  match fuel with
+  | 0 => liftM (unknown s!"{p}: schema expansion limit reached")
+  | fuel' + 1 => do
+    let n ← MonadState.get
+    if n >= 12000 then liftM (unknown s!"{p}: schema expansion limit reached")
+    MonadState.set (n+1)
+    let j ← if is30 doc then liftM (normalize30 j p) else pure j
+    match j with
+    | .obj m =>
+      let mut out := []
+      for (k,v) in m.toList do
+        if ["$id","$dynamicRef","$anchor","$dynamicAnchor","readOnly","writeOnly","discriminator",
+            "xml","nullable","$vocabulary"].contains k then
+          liftM (unknown s!"{p}/{k}: unsupported direction-dependent keyword, dialect, or reference scope")
+        if ["$ref","example","externalDocs"].contains k then continue
+        let mut val := v
+        if eachSchemaKey k then
+          if let .obj fields := v then
+            let mut ps := []
+            for (name,s) in fields.toList do
+              ps := (name, ← expand doc s (p ++ "/" ++ k ++ "/" ++ name) seen fuel') :: ps
+            val := Json.mkObj ps
+        else if arraySchemaKey k then
+          if let .arr arr := v then
+            let mut xs := #[]
+            for s in arr do xs := xs.push (← expand doc s (p ++ "/" ++ k) seen fuel')
+            val := .arr xs
+        else if oneSchemaKey k && !(k == "additionalProperties" && v.getBool?.isOk) then
+          val ← expand doc v (p ++ "/" ++ k) seen fuel'
+        out := (k,val) :: out
+      if let some r := at? j "$ref" then
+        let ref ← liftM (str r p)
+        if seen.contains ref then liftM (unknown s!"{p}: recursive schema reference {ref}")
+        let dest ← liftM (target doc "schemas" ref p)
+        let sub ← expand doc dest ref (ref::seen) fuel'
+        if out.isEmpty then return sub
+        -- A sibling unevaluated* must see annotations from the referenced schema.
+        -- Rewriting it as a separate allOf branch would lose those annotations.
+        if (at? j "unevaluatedProperties").isSome || (at? j "unevaluatedItems").isSome then
+          liftM (unknown s!"{p}: unevaluated sibling of component reference")
+        return Json.mkObj [("allOf",Json.arr #[sub,Json.mkObj out])]
+      return Json.mkObj out
+    | _ => return j
 
 private def schema (doc j : Json) (p : String) : M Schema := do
-  let (expanded,_) ← (expand doc j p [] 0).run 0
+  let (expanded,_) ← (expand doc j p [] 96).run 0
   match JsonFront.parseSchema expanded with
   | .error e => bad s!"{p}: {e}"
   | .ok (s,us) =>

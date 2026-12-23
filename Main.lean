@@ -38,11 +38,34 @@ def emit (asJson : Bool) (o : Outcome) : IO UInt32 := do
     IO.println o.toText
   pure o.status.exitCode
 
+def maxInputBytes : Nat := 16 * 1024 * 1024
+
 def readText (label path : String) : IO (Except String String) := do
   try
-    pure (.ok (← IO.FS.readFile path))
+    let fp : System.FilePath := path
+    let md ← fp.metadata
+    if md.type != .file then
+      return .error s!"{label}: {path} is not a regular file"
+    let declaredSize := md.byteSize.toNat
+    if declaredSize > maxInputBytes then
+      return .error s!"{label}: {path} exceeds 16 MiB input limit"
+    let h ← IO.FS.Handle.mk fp .read
+    let firstCap := min (declaredSize + 1) (maxInputBytes + 1)
+    let mut acc ← h.read (USize.ofNat firstCap)
+    if acc.size > maxInputBytes then
+      return .error s!"{label}: {path} exceeds 16 MiB input limit"
+    if acc.size == firstCap then
+      repeat
+        let chunk ← h.read 65536
+        if chunk.isEmpty then break
+        acc := acc ++ chunk
+        if acc.size > maxInputBytes then
+          return .error s!"{label}: {path} exceeds 16 MiB input limit"
+    match String.fromUTF8? acc with
+    | some s => return .ok s
+    | none => return .error s!"{label}: {path} is not valid UTF-8"
   catch e =>
-    pure (.error s!"{label}: cannot read {path}: {e}")
+    return .error s!"{label}: cannot read {path}: {e}"
 
 private structure ParsedArgs where
   asJson : Bool := false
