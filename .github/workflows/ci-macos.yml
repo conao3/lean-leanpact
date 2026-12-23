@@ -1,0 +1,27 @@
+name: CI (macOS)
+
+on:
+  schedule:
+    - cron: '0 18 * * 0'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-macos-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  macos:
+    name: macOS flake check
+    runs-on: macos-15
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v7.0.1
+      - uses: cachix/install-nix-action@v32.1.1
+      - run: nix flake check
+      - run: nix build --no-link . .#playground
+      - run: |
+          bin="$(nix build --no-link --print-out-paths .)/bin/leanpact"
+          nix develop -c python3 -I scripts/check_playground.py "$bin"
