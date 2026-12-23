@@ -1,0 +1,12 @@
+runtimeOnFail: ignore
+pmOnFail: ignore
+supportedArchitectures:
+  libc:
+    - current
+    - musl
+overrides:
+  vite: npm:@voidzero-dev/vite-plus-core@8.4.4001
+allowBuilds:
+  esbuild: true
+  workerd: true
+  sharp: false

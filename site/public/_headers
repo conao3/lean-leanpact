@@ -1,0 +1,26 @@
+/tools/json-schema-diff/*
+  X-Content-Type-Options: nosniff
+  Referrer-Policy: strict-origin-when-cross-origin
+  X-Frame-Options: DENY
+  Link: <https://s.conao3.com/tools/json-schema-diff/sitemap.xml>; rel="sitemap"; type="application/xml", <https://s.conao3.com/tools/json-schema-diff/llms.txt>; rel="describedby"; type="text/plain"
+
+/tools/json-schema-diff/llms.txt
+  Content-Type: text/plain; charset=utf-8
+
+/tools/json-schema-diff/sitemap.xml
+  Content-Type: application/xml; charset=utf-8
+
+/tools/json-schema-diff/assets/*
+  Cache-Control: public, max-age=31536000, immutable
+
+/tools/json-schema-diff/og/*
+  Cache-Control: public, max-age=3600, stale-while-revalidate=604800
+
+/tools/json-schema-diff/favicon.ico
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/tools/json-schema-diff/favicon.svg
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+
+/tools/json-schema-diff/apple-touch-icon.png
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800

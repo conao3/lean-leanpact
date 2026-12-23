@@ -34,6 +34,19 @@ distribution-test: build
 browser-test: build
 	node playground/test-browser.mjs $(BIN)
 
+# The page in site/. The committed Wasm engine must match native Lean.
+.PHONY: engine-check
+engine-check: build
+	node site/engine/check.mjs site/src/engine/engine.mjs
+
+.PHONY: site-check
+site-check: engine-check
+	cd site && pnpm install --frozen-lockfile && pnpm run check && pnpm run build
+
+.PHONY: site-browser-test
+site-browser-test:
+	node site/scripts/test-browser.mjs
+
 # Pinned official JSON Schema Test Suite (Draft 2020-12) validation.
 .PHONY: suite-test
 suite-test: build

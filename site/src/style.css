@@ -1,0 +1,56 @@
+@import "tailwindcss";
+
+:root {
+  color-scheme: light dark;
+  --c-paper: light-dark(#f6f6ef, #121a18);
+  --c-card: light-dark(#fffef8, #1a2421);
+  --c-sunken: light-dark(#eef0e6, #0e1513);
+  --c-ink: light-dark(#172c2b, #e6ece4);
+  --c-mute: light-dark(#4c615c, #a3b3ab);
+  --c-line: light-dark(#c4cfc4, #33433d);
+  --c-forest: light-dark(#193d34, #b9dfa8);
+  --c-on-forest: light-dark(#f3f8ec, #12251f);
+  --c-good: light-dark(#1f6b45, #8fd6a6);
+  --c-good-bg: light-dark(#e2f1dc, #1b3327);
+  --c-bad: light-dark(#a33a12, #ffae8a);
+  --c-bad-bg: light-dark(#fdeadf, #3a2219);
+  --c-open: light-dark(#6d5408, #e6cc7a);
+  --c-open-bg: light-dark(#f8efcf, #332c17);
+}
+
+@theme inline {
+  --breakpoint-*: initial;
+  --breakpoint-md: 42rem;
+  --breakpoint-lg: 66rem;
+  --color-paper: var(--c-paper);
+  --color-card: var(--c-card);
+  --color-sunken: var(--c-sunken);
+  --color-ink: var(--c-ink);
+  --color-mute: var(--c-mute);
+  --color-line: var(--c-line);
+  --color-forest: var(--c-forest);
+  --color-on-forest: var(--c-on-forest);
+  --color-good: var(--c-good);
+  --color-good-bg: var(--c-good-bg);
+  --color-bad: var(--c-bad);
+  --color-bad-bg: var(--c-bad-bg);
+  --color-open: var(--c-open);
+  --color-open-bg: var(--c-open-bg);
+  --font-sans: system-ui, "Hiragino Sans", "Noto Sans JP", sans-serif;
+  --font-mono: ui-monospace, SFMono-Regular, Consolas, "Liberation Mono", monospace;
+}
+
+@layer base {
+  body {
+    @apply bg-paper text-ink;
+    line-height: 1.6;
+  }
+  :lang(ja) :is(h1, h2, h3, p, li, th) {
+    word-break: auto-phrase;
+  }
+  :focus-visible,
+  [data-focus-visible] {
+    outline: 3px solid var(--c-bad);
+    outline-offset: 2px;
+  }
+}

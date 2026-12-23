@@ -1,0 +1,21 @@
+# JSON Schema Diff and Breaking Change Checker
+
+> Compare two JSON Schemas (Draft 2020-12) in the browser. The result is backward compatible, breaking, or undecided. A breaking result includes a JSON value that the old schema accepts and the new schema rejects.
+
+Use it before changing a request body, a configuration file, an event, or a tool definition that other programs already produce. The page runs the leanpact checker, written in Lean 4 and compiled to WebAssembly. Schemas are not uploaded. There is no HTTP API. For automation, use the command.
+
+`npx @conao3/leanpact check --json old.json new.json` exits with 0 (compatible), 1 (breaking), 2 (undecided), or 3 (invalid input).
+
+## Pages
+
+- [JSON Schema Diff and Breaking Change Checker](https://s.conao3.com/tools/json-schema-diff/): English
+- [JSON Schema 互換性チェック](https://s.conao3.com/tools/json-schema-diff/ja/): Japanese
+
+## Background
+
+- [leanpact: Prove JSON Schema Backward Compatibility in Lean 4](https://s.conao3.com/blog/2026/1b434c)
+- [日本語の解説記事](https://s.conao3.com/blog/2026/58e978)
+- [Source code and supported keywords](https://github.com/conao3/lean-leanpact)
+- [GitHub Action and packages](https://github.com/conao3/lean-leanpact/blob/master/docs/distribution.md)
+- [OpenAPI comparison](https://github.com/conao3/lean-leanpact/blob/master/docs/openapi.md)
+- [Sitemap](https://s.conao3.com/tools/json-schema-diff/sitemap.xml)

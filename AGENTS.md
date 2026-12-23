@@ -35,6 +35,9 @@
   onto the verified checker. Keep requests old-to-new and responses new-to-old.
 - `playground/` serves the real CLI on loopback. Run `nix develop -c make browser-test`
   with Chromium installed to exercise its desktop and mobile flows.
+- `site/` is the public page for `https://s.conao3.com/tools/json-schema-diff/`.
+  See [its README](site/README.md). After changing `Leanpact/`, rebuild its Wasm
+  engine and run `nix develop -c make site-check site-browser-test`.
 - `packaging/` and `action/` ship the native checker. `make distribution-test`
   exercises a local archive, an offline npm install and mocked GitHub calls.
   For an approved patch release, run

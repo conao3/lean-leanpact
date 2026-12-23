@@ -104,15 +104,31 @@
             programs.nixfmt.enable = true;
           };
 
+          devShells.wasm = pkgs.mkShell {
+            packages = [
+              pkgs.lean4
+              pkgs.emscripten
+              pkgs.nodejs_24
+              pkgs.python3
+              pkgs.curl
+            ];
+            UV_INCLUDE = "${pkgs.libuv.dev}/include";
+          };
+
           devShells.default = pkgs.mkShell {
             packages = [
               pkgs.lean4
               pkgs.gnumake
               pkgs.nodejs_24
+              pkgs.pnpm
               python
               inputs.leankeel.packages.${system}.default
               config.treefmt.build.wrapper
             ];
+            # The type-aware linter ships a static build that also runs on NixOS.
+            shellHook = pkgs.lib.optionalString pkgs.stdenv.hostPlatform.isLinux ''
+              export TSRS_BINARY="$(git rev-parse --show-toplevel)/site/node_modules/.pnpm/node_modules/@tsrs/linux-x64-musl/tsrs"
+            '';
           };
         };
     };
