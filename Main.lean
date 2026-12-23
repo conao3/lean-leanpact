@@ -7,15 +7,17 @@ def version : String := "0.2.1"
 
 def usage : String :=
   "usage:\n" ++
-  "  leanpact check [--json] [--registry FILE] OLD.json NEW.json\n" ++
-  "  leanpact diff [--json] [--registry FILE] OLD.json NEW.json\n" ++
-  "  leanpact openapi [--json] OLD NEW\n" ++
-  "  leanpact validate [--json] [--registry FILE] SCHEMA.json INSTANCE.json\n" ++
+  "  leanpact check [--json] [--registry FILE] [--] OLD.json NEW.json\n" ++
+  "  leanpact diff [--json] [--registry FILE] [--] OLD.json NEW.json\n" ++
+  "  leanpact openapi [--json] [--] OLD NEW\n" ++
+  "  leanpact validate [--json] [--registry FILE] [--] SCHEMA.json INSTANCE.json\n" ++
   "\n" ++
   "Checks that every JSON instance accepted by OLD is accepted by NEW, or\n" ++
   "directly validates INSTANCE against SCHEMA using the verified validator.\n" ++
   "\n" ++
   "diff checks both directions. It exits 0 for equivalence and 1 for any proved change.\n" ++
+  "openapi compares OpenAPI 3.0.x or 3.1.x JSON or YAML contracts (requests old to new,\n" ++
+  "responses new to old).\n" ++
   "\n" ++
   "exit status:\n" ++
   "  0  compatible / valid     (proved for the supported JSON Schema 2020-12 subset)\n" ++
@@ -25,9 +27,10 @@ def usage : String :=
   "\n" ++
   "options:\n" ++
   "  --json            print one JSON object on stdout\n" ++
-  "  --registry FILE   offline JSON object mapping external URIs to schemas (no network)\n" ++
-  "  --help            show this help\n" ++
-  "  --version         show the version\n"
+  "  --registry FILE   offline JSON object mapping external URIs to schemas\n" ++
+  "                    (check, diff, validate; no network)\n" ++
+  "  -h, --help        show this help\n" ++
+  "  -V, --version     show the version\n"
 
 def emit (asJson : Bool) (o : Outcome) : IO UInt32 := do
   if asJson then
@@ -68,20 +71,42 @@ def readText (label path : String) : IO (Except String String) := do
     return .error s!"{label}: cannot read {path}: {e}"
 
 private structure ParsedArgs where
+  showHelp : Bool := false
   asJson : Bool := false
   registryPath : Option String := none
   positional : List String := []
 
+private def flagsBeforeDashDash (args : List String) : List String :=
+  args.takeWhile (fun a => a != "--")
+
 private def parseFlags (args : List String) : Except String ParsedArgs :=
-  go args {}
+  if (flagsBeforeDashDash args).any (fun a => a == "--help" || a == "-h") then
+    .ok { showHelp := true }
+  else
+    go args {}
 where
   go : List String → ParsedArgs → Except String ParsedArgs
     | [], acc => .ok acc
+    | "--" :: rest, acc => .ok { acc with positional := acc.positional ++ rest }
     | "--json" :: rest, acc => go rest { acc with asJson := true }
-    | "--registry" :: path :: rest, acc => go rest { acc with registryPath := some path }
+    | "--registry" :: path :: rest, acc =>
+      if path.isEmpty || path.startsWith "-" then
+        .error s!"--registry requires a file path\n{usage}"
+      else if acc.registryPath.isSome then
+        .error s!"duplicate --registry option\n{usage}"
+      else
+        go rest { acc with registryPath := some path }
     | ["--registry"], _ => .error s!"--registry requires a file path\n{usage}"
     | a :: rest, acc =>
-      if a.startsWith "-" then
+      if a.startsWith "--registry=" then
+        let path := (a.drop "--registry=".length).toString
+        if path.isEmpty then
+          .error s!"--registry requires a file path\n{usage}"
+        else if acc.registryPath.isSome then
+          .error s!"duplicate --registry option\n{usage}"
+        else
+          go rest { acc with registryPath := some path }
+      else if a.startsWith "-" then
         .error s!"unknown option '{a}'\n{usage}"
       else
         go rest { acc with positional := acc.positional ++ [a] }
@@ -142,40 +167,62 @@ def runValidateFiles (asJson : Bool) (regPath? : Option String) (schemaPath inst
 def main (args : List String) : IO UInt32 := do
   match args with
   | ["--help"] | ["-h"] | ["help"] => IO.print usage; pure 0
-  | ["--version"] => IO.println s!"leanpact {version}"; pure 0
+  | ["--version"] | ["-V"] => IO.println s!"leanpact {version}"; pure 0
   | ("check" :: rest) | ("diff" :: rest) =>
-    let asJsonFallback := rest.contains "--json"
+    let asJsonFallback := (flagsBeforeDashDash rest).contains "--json"
     match parseFlags rest with
     | .error e => emit asJsonFallback { status := .error, message := e }
     | .ok parsed =>
-      match parsed.positional with
-      | [oldPath, newPath] => runCheckFiles parsed.asJson (args.head? == some "diff") parsed.registryPath oldPath newPath
-      | _ => emit parsed.asJson { status := .error, message := s!"expected two schema files\n{usage}" }
+      if parsed.showHelp then
+        IO.print usage
+        pure 0
+      else
+        match parsed.positional with
+        | [oldPath, newPath] => runCheckFiles parsed.asJson (args.head? == some "diff") parsed.registryPath oldPath newPath
+        | _ => emit parsed.asJson { status := .error, message := s!"expected two schema files\n{usage}" }
   | "openapi" :: rest =>
-    let asJson := rest.contains "--json"
+    let asJsonFallback := (flagsBeforeDashDash rest).contains "--json"
     match parseFlags rest with
-    | .error e => emit asJson {status := .error, message := e}
+    | .error e => emit asJsonFallback {status := .error, message := e}
     | .ok cfg =>
+      if cfg.showHelp then
+        IO.print usage
+        return 0
       if cfg.registryPath.isSome then
-        return ← emit asJson {status := .error, message := "--registry is not supported for openapi"}
+        return ← emit cfg.asJson {status := .error, message := "--registry is not supported for openapi"}
       match cfg.positional with
       | [oldFile,newFile] =>
         match ← readText "old" oldFile, ← readText "new" newFile with
         | .ok a, .ok b =>
           let r := Leanpact.OpenApi.run a b
-          if asJson then IO.println r.toJson.compress
+          if cfg.asJson then IO.println r.toJson.compress
           else if r.status == .error then IO.eprintln r.toText
           else IO.println r.toText
           return r.status.exitCode
-        | .error e, _ | _, .error e => emit asJson {status := .error, message := e}
-      | _ => emit asJson {status := .error, message := s!"expected two OpenAPI documents\n{usage}"}
+        | .error e, _ | _, .error e => emit cfg.asJson {status := .error, message := e}
+      | _ => emit cfg.asJson {status := .error, message := s!"expected two OpenAPI documents\n{usage}"}
   | "validate" :: rest =>
-    let asJsonFallback := rest.contains "--json"
+    let asJsonFallback := (flagsBeforeDashDash rest).contains "--json"
     match parseFlags rest with
     | .error e => emit asJsonFallback { status := .error, message := e }
     | .ok parsed =>
-      match parsed.positional with
-      | [schemaPath, instancePath] =>
-        runValidateFiles parsed.asJson parsed.registryPath schemaPath instancePath
-      | _ => emit parsed.asJson { status := .error, message := s!"expected schema and instance files\n{usage}" }
-  | _ => IO.eprint usage; pure 3
+      if parsed.showHelp then
+        IO.print usage
+        pure 0
+      else
+        match parsed.positional with
+        | [schemaPath, instancePath] =>
+          runValidateFiles parsed.asJson parsed.registryPath schemaPath instancePath
+        | _ => emit parsed.asJson { status := .error, message := s!"expected schema and instance files\n{usage}" }
+  | [] => IO.eprint usage; pure 3
+  | _ =>
+    let flags := flagsBeforeDashDash args
+    let asJson := flags.contains "--json"
+    let nonJson := flags.filter (fun a => a != "--json")
+    let msg :=
+      match nonJson.head? with
+      | none => s!"missing command\n{usage}"
+      | some tok =>
+        if tok.startsWith "-" then s!"unknown option '{tok}'\n{usage}"
+        else s!"unknown command '{tok}'\n{usage}"
+    emit asJson { status := .error, message := msg }

@@ -350,14 +350,42 @@ def check_errors(binary):
         (("check", ex, str(EXAMPLES / "does-not-exist.json")), 3),
         (("check", str(EXAMPLES / "invalid.json"), ex), 3),
         (("--help",), 0),
+        (("-h",), 0),
         (("--version",), 0),
+        (("-V",), 0),
+        (("check", "--help"), 0),
+        (("diff", "-h"), 0),
+        (("openapi", "-h"), 0),
+        (("validate", "--help"), 0),
     ]
     for args, want in cases:
-        code, _, _ = run(binary, *args)
+        code, stdout_case, _ = run(binary, *args)
         shown = [a.replace(str(ROOT) + "/", "") for a in args]
         print(f"args {shown}: exit {code}")
         if code != want:
             fail(f"args {shown}: exit {code}, expected {want}")
+        if args in (("--help",), ("check", "--help"), ("openapi", "-h")):
+            if "openapi compares" not in stdout_case or "(check, diff, validate; no network)" not in stdout_case:
+                fail(f"help output missing openapi or --registry scope: {stdout_case!r}")
+
+    # P-02: Unknown command text & --json output
+    code, stdout, stderr = run(binary, "bogus")
+    if code != 3 or "error: unknown command 'bogus'" not in stderr:
+        fail(f"unknown command text output: exit={code} stderr={stderr!r}")
+    for unk_args in (("bogus", "--json"), ("--json", "bogus")):
+        code, stdout, _ = run(binary, *unk_args)
+        out = json.loads(stdout)
+        if code != 3 or out.get("result") != "error" or "unknown command 'bogus'" not in out.get("message", ""):
+            fail(f"unknown command --json ({unk_args}): exit={code} stdout={stdout!r}")
+
+    # P-02: --registry --json must not consume --json as a file path
+    code, stdout, _ = run(binary, "check", "--registry", "--json", ex, ex)
+    out = json.loads(stdout)
+    if code != 3 or out.get("result") != "error" or "--registry requires a file path" not in out.get("message", ""):
+        fail(f"--registry --json error: exit={code} stdout={stdout!r}")
+    code, _, stderr = run(binary, "check", "--registry", "-x", ex, ex)
+    if code != 3 or "--registry requires a file path" not in stderr:
+        fail(f"--registry -x error: exit={code} stderr={stderr!r}")
     code, stdout, _ = run(binary, "check", "--json", ex, str(EXAMPLES / "does-not-exist.json"))
     out = json.loads(stdout)
     if code != 3 or out["result"] != "error":
@@ -413,6 +441,27 @@ def check_errors(binary):
         code, stdout, _ = run(binary, "validate", "--json", "--registry", str(reg_file), str(rem_ref), str(inst1))
         if code != 0 or json.loads(stdout)["result"] != "compatible":
             fail(f"remote $ref with --registry validate failed: {stdout!r}")
+
+        # P-02: --registry=FILE, duplicate --registry, and '--' dash-prefixed relative paths
+        code, stdout, _ = run(binary, "check", "--json", f"--registry={reg_file}", str(const1), str(rem_ref))
+        if code != 0 or json.loads(stdout)["result"] != "compatible":
+            fail(f"--registry=FILE check failed: exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "check", "--json", "--registry", str(reg_file), "--registry", str(reg_file), str(const1), str(rem_ref))
+        if code != 3 or json.loads(stdout)["result"] != "error" or "duplicate --registry option" not in json.loads(stdout)["message"]:
+            fail(f"duplicate --registry should return error (3): exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "check", "--json", f"--registry={reg_file}", f"--registry={reg_file}", str(const1), str(rem_ref))
+        if code != 3 or json.loads(stdout)["result"] != "error":
+            fail(f"duplicate --registry=FILE should return error (3): exit={code} {stdout!r}")
+        dash_old = td_p / "-old.json"
+        dash_new = td_p / "-new.json"
+        dash_old.write_text('{"const":1}')
+        dash_new.write_text('{"type":"integer"}')
+        p_dash = subprocess.run(
+            [str(pathlib.Path(binary).resolve()), "check", "--json", "--", "-old.json", "-new.json"],
+            cwd=td_p, capture_output=True, text=True,
+        )
+        if p_dash.returncode != 0 or json.loads(p_dash.stdout)["result"] != "compatible":
+            fail(f"-- separator with dash-prefixed files failed: exit={p_dash.returncode} {p_dash.stdout!r} {p_dash.stderr!r}")
 
         # Unsupported Unicode category (\p{Number}) stays unknown
         unum = td_p / "unum.json"
