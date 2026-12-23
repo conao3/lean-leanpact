@@ -73,6 +73,58 @@ def main(binary):
         r=subprocess.run(['node',launch,'check','--json',ROOT/'examples/age-17.json',ROOT/'examples/age-18.json'],
                          env=node_env,stdout=subprocess.PIPE)
         assert r.returncode == 1 and json.loads(r.stdout)['counterexample']=={'age':17}
+        # Incomplete cache directory (e.g. interrupted previous unpack) must auto-recover.
+        partial_cache = t / 'partial-cache'
+        partial_dst = partial_cache / 'leanpact' / digest
+        partial_dst.mkdir(parents=True)
+        if os.name != 'nt':
+            (partial_cache / 'leanpact').chmod(0o700)
+            partial_dst.chmod(0o700)
+        (partial_dst / 'LICENSE').write_text('partial\n')
+        partial_env = dict(node_env, XDG_CACHE_HOME=str(partial_cache))
+        out = subprocess.check_output(['node', '--require', bootstrap, launch, '--version'], env=partial_env, text=True)
+        assert out.strip() == 'leanpact ' + ver
+        # Reject unexpected archive members during extraction.
+        tampered_dir = t / 'tampered'
+        tampered_dir.mkdir()
+        extra_file = tampered_dir / 'unexpected.txt'
+        extra_file.write_text('extra\n')
+        dummy_bin = tampered_dir / 'stub-bin'
+        dummy_bin.write_bytes(b'stub')
+        tampered_archive = release.archive(target, dummy_bin, tampered_dir, ver, extra={'unexpected.txt': extra_file})
+        with tampered_archive.open('rb') as fh:
+            tampered_digest = hashlib.file_digest(fh, 'sha256').hexdigest()
+        tampered_check = subprocess.run(
+            ['node', '--require', bootstrap, '-e',
+             "const {obtain}=require(process.argv[1]);obtain(process.argv[2],{sha:process.argv[3],tmp:process.argv[4]})"
+             ".then(()=>process.exit(1),e=>{if(!/Invalid archive member/.test(e.message))process.exit(2);});",
+             str(installed / 'node_modules/@conao3/leanpact/lib/native.cjs'), ver, tampered_digest, str(tampered_dir)],
+            env=dict(node_env, ARCHIVE=str(tampered_archive)), capture_output=True, text=True)
+        assert tampered_check.returncode == 0, (tampered_check.stdout, tampered_check.stderr)
+        if os.name != 'nt':
+            import signal
+            # Reject insecure POSIX cache directory permissions.
+            insecure_cache = t / 'insecure-cache'
+            (insecure_cache / 'leanpact').mkdir(parents=True)
+            (insecure_cache / 'leanpact').chmod(0o755)
+            bad_perm = subprocess.run(['node', launch, '--version'],
+                                      env=dict(node_env, XDG_CACHE_HOME=str(insecure_cache)),
+                                      capture_output=True, text=True)
+            assert bad_perm.returncode == 3 and 'mode 0700' in bad_perm.stderr, bad_perm.stderr
+            # Signal termination reports signal name on stderr and exits 128 + sigNum.
+            sig_cache = t / 'sig-cache'
+            sig_dst = sig_cache / 'leanpact' / digest
+            sig_dst.mkdir(parents=True)
+            (sig_cache / 'leanpact').chmod(0o700)
+            sig_dst.chmod(0o700)
+            sig_bin = sig_dst / 'leanpact'
+            sig_bin.write_text('#!/bin/sh\nkill -TERM $$\n')
+            sig_bin.chmod(0o755)
+            sig_run = subprocess.run(['node', launch, '--version'],
+                                     env=dict(node_env, XDG_CACHE_HOME=str(sig_cache)),
+                                     capture_output=True, text=True)
+            assert sig_run.returncode == 128 + signal.SIGTERM, (sig_run.returncode, sig_run.stderr)
+            assert 'leanpact: terminated by SIGTERM' in sig_run.stderr, sig_run.stderr
         action_env=dict(node_env, INPUT_MODE='check', INPUT_VERSION=ver, INPUT_SHA256=digest,
                         INPUT_OLD='examples/age-17.json', INPUT_NEW='examples/age-18.json',
                         INPUT_COMMENT='false', INPUT_TOKEN='', GITHUB_EVENT_NAME='pull_request',

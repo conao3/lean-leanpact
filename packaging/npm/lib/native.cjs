@@ -28,6 +28,29 @@ function parseSums(text) {
   }
   return out;
 }
+function allowedMember(entry, win) {
+  if (!entry || entry.startsWith('/') || entry.startsWith('\\') || entry.split(/[\\/]/).includes('..')) return false;
+  if (entry === filename || entry === 'LICENSE') return true;
+  return win && (/^[\w.+-]+\.dll$/i.test(entry) || /^licenses\/LICENSE[\w.-]*$/i.test(entry));
+}
+async function verifyExtracted(dir, win) {
+  const entries = await fsp.readdir(dir);
+  for (const entry of entries) {
+    const full = path.join(dir, entry);
+    const st = await fsp.lstat(full);
+    if (st.isFile() && (entry === filename || entry === 'LICENSE' || (win && /^[\w.+-]+\.dll$/i.test(entry)))) continue;
+    if (win && entry === 'licenses' && st.isDirectory()) {
+      for (const sub of await fsp.readdir(full)) {
+        if (!/^LICENSE[\w.-]*$/i.test(sub) || !(await fsp.lstat(path.join(full, sub))).isFile()) {
+          throw Error('Invalid archive member: licenses/' + sub);
+        }
+      }
+      continue;
+    }
+    throw Error('Invalid archive member: ' + entry);
+  }
+  if (!entries.includes(filename) || !entries.includes('LICENSE')) throw Error('No native executable in archive');
+}
 async function obtain(version, options = {}) {
   const name = artifact(version);
   const base = repo + '/v' + version + '/';
@@ -51,10 +74,20 @@ async function obtain(version, options = {}) {
       hash.update(chunk); cb(null,chunk);
     }}), fs.createWriteStream(archive,{flags:'wx',mode:0o600}));
     if (hash.digest('hex') !== expected) throw Error('Native archive checksum mismatch');
-    execFileSync('tar', ['-xzf',archive,'-C',dir], {stdio:'pipe',timeout:120000});
+    const win = process.platform === 'win32';
+    const listed = execFileSync('tar', ['-tzf', 'archive.tar.gz'], {cwd:dir,encoding:'utf8',stdio:'pipe',timeout:120000})
+      .split(/\r?\n/).filter(Boolean).map(s => s.replace(/^\.\//, ''));
+    const seen = new Set();
+    for (const member of listed) {
+      if (win && member === 'licenses/') continue;
+      if (seen.has(member) || !allowedMember(member, win)) throw Error('Invalid archive member: ' + member);
+      seen.add(member);
+    }
+    execFileSync('tar', ['-xzf', 'archive.tar.gz'], {cwd:dir,stdio:'pipe',timeout:120000});
     await fsp.unlink(archive);
+    await verifyExtracted(dir, win);
     const binary = path.join(dir,filename);
-    if (!(await fsp.lstat(binary)).isFile()) throw Error('No native executable in archive');
+    if (!win) await fsp.chmod(binary, 0o755);
     return {dir, binary};
   } catch (err) {
     await fsp.rm(dir,{recursive:true,force:true}); throw err;
