@@ -2,7 +2,7 @@
 
 > Compare two JSON Schemas (Draft 2020-12) in the browser. The result is backward compatible, breaking, or undecided. A breaking result includes a JSON value that the old schema accepts and the new schema rejects.
 
-Use it before changing a request body, a configuration file, an event, or a tool definition that other programs already produce. The page runs the leanpact checker, written in Lean 4 and compiled to WebAssembly. Schemas are not uploaded. There is no HTTP API. For automation, use the command.
+Use it before changing the schema of a request body, a configuration file, an event, or a tool input that other programs already produce. The page runs the leanpact checker, written in Lean 4 and compiled to WebAssembly. Schemas are not uploaded. There is no HTTP API. For automation, use the command.
 
 `npx @conao3/leanpact check --json old.json new.json` exits with 0 (compatible), 1 (breaking), 2 (undecided), or 3 (invalid input).
 

@@ -19,7 +19,12 @@ export type Diagnostic = {
 export type Outcome = {
   result: Verdict
   message: string
-  reasonCode?: "unsupported-keyword" | "reference" | "resource-limit" | "inconclusive"
+  reasonCode?:
+    | "unsupported-keyword"
+    | "reference"
+    | "resource-limit"
+    | "witness-serialization"
+    | "inconclusive"
   counterexampleText?: string
   diagnostic?: Diagnostic
   unsupported?: { old: string[]; new: string[] }

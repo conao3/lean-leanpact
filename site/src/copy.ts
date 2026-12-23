@@ -48,8 +48,8 @@ const en = {
   } satisfies Record<Verdict, string>,
   change: {
     equivalent: "Same values",
-    widened: "Accepts more",
-    narrowed: "Accepts less",
+    widened: "Accepts more values",
+    narrowed: "Accepts fewer values",
     incomparable: "Gains and loses values",
     different: "Different",
     unknown: "Undecided",
@@ -59,7 +59,9 @@ const en = {
     "unsupported-keyword": "A schema uses a keyword or pattern that this checker does not support.",
     reference: "A $ref could not be resolved, or a recursive schema could not be compared.",
     "resource-limit": "The schema is too large or too deeply nested to compare here.",
-    inconclusive: "There is neither a proof nor a value that shows a difference.",
+    "witness-serialization":
+      "The checker found a possible example, but could not write it as JSON and confirm it.",
+    inconclusive: "The checker found neither a proof nor a value that shows a difference.",
   } satisfies Record<NonNullable<Outcome["reasonCode"]>, string>,
   rule: "Rejected by",
   at: "At",
@@ -68,7 +70,7 @@ const en = {
   actual: "Value",
   tableHeading: "Which JSON Schema changes are breaking?",
   tableLead:
-    "A change is backward compatible when every value that was valid stays valid. Open a row to see the two schemas.",
+    "A change is backward compatible when every value that was valid stays valid. Select Compare to load the two schemas above.",
   columns: { change: "Change", result: "Result", value: "Value that stops passing" },
   open: "Compare",
   examples: {
@@ -82,7 +84,7 @@ const en = {
     respelled: "Write the same range another way",
   } satisfies Record<ExampleId, string>,
   tableNote:
-    "Adding an optional property is the surprising one. If the old schema allows extra properties, a client may already send that name with another type.",
+    "Adding an optional property is easy to overlook. If the old schema allows extra properties, a client may already send that name with a value of another type.",
   ciHeading: "Check schemas in CI",
   ciLead:
     "The same checker is available as a command. It exits with 0 when the change is compatible, 1 when it is breaking, 2 when it cannot decide, and 3 for invalid input.",
@@ -94,12 +96,12 @@ const en = {
   limits: [
     "Schemas are read as JSON Schema Draft 2020-12. A $schema that names another draft is reported as unsupported.",
     "Local $ref, $defs, allOf, anyOf, oneOf, not, if, and nested objects and arrays are supported. URLs in $ref are not fetched.",
-    "format is an annotation in Draft 2020-12, so changing it does not change the result.",
+    "format is an annotation by default in Draft 2020-12, so changing it does not affect the result.",
     "When the checker cannot decide, it says so. It does not report an undecided change as compatible.",
   ],
   limitsLink: "Supported keywords",
   proof:
-    "The comparison is written in Lean 4, with a proof that its compatible and breaking results are correct for the supported keywords. Reading the JSON text is outside the proof.",
+    "The comparison is written in Lean 4, with a proof that its compatible and breaking results are correct for the supported keywords. Reading the JSON text and interpreting its keywords are outside the proof.",
   footer: {
     bio: "Software engineer building backend services, web apps, and open-source tools.",
     nav: "Author links",
@@ -175,6 +177,8 @@ const ja: Copy = {
       "このチェッカーが対応していないキーワードまたは正規表現が使われています。",
     reference: "$ref を解決できないか、再帰的なスキーマを比較できませんでした。",
     "resource-limit": "スキーマが大きすぎるか、入れ子が深すぎるため比較できません。",
+    "witness-serialization":
+      "差分を示す値の候補は見つかりましたが、JSON として書き出して確認できませんでした。",
     inconclusive: "互換性の証明も、差分を示す値も見つかりませんでした。",
   },
   rule: "拒否した箇所",
@@ -184,7 +188,7 @@ const ja: Copy = {
   actual: "実際の値",
   tableHeading: "破壊的変更になる JSON Schema の変更",
   tableLead:
-    "これまで有効だった値がすべて有効なままなら、その変更には後方互換性があります。各行から 2 つのスキーマを開けます。",
+    "これまで有効だった値がすべて有効なままなら、その変更には後方互換性があります。「比較する」を押すと、2 つのスキーマが上の入力欄に表示されます。",
   columns: { change: "変更", result: "判定", value: "通らなくなる値" },
   open: "比較する",
   examples: {
@@ -210,12 +214,12 @@ const ja: Copy = {
   limits: [
     "スキーマは JSON Schema Draft 2020-12 として読み取ります。$schema に別のドラフトを指定すると未対応と表示します。",
     "ローカルの $ref、$defs、allOf、anyOf、oneOf、not、if と、入れ子のオブジェクトや配列に対応しています。$ref の URL は取得しません。",
-    "Draft 2020-12 の format は注釈として扱われるため、変更しても判定は変わりません。",
+    "Draft 2020-12 の format は既定で注釈として扱われるため、変更しても判定は変わりません。",
     "判定できない場合はその旨を表示します。未判定の変更を互換性ありとは表示しません。",
   ],
   limitsLink: "対応キーワードの一覧",
   proof:
-    "比較処理は Lean 4 で書かれており、対応キーワードの範囲で「互換性あり」と「破壊的変更」の判定が正しいことを証明しています。JSON の読み取りは証明の対象外です。",
+    "比較処理は Lean 4 で書かれており、対応キーワードの範囲で「互換性あり」と「破壊的変更」の判定が正しいことを証明しています。JSON の読み取りとキーワードの解釈は証明の対象外です。",
   footer: {
     bio: "バックエンドと Web 開発を中心に、OSS や開発ツールを制作しています。",
     nav: "作者の活動リンク",
