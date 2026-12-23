@@ -48,9 +48,10 @@
 
 Rules:
 
-- No `sorry`, `admit`, `native_decide` or `axiom`. Every `theorem` must be
-  listed in `Audit.lean`; run `make audit-update` after adding one and review
-  the `audit.expected` diff (only `propext`, `Classical.choice`, `Quot.sound`).
+- No `sorry`, `admit`, `native_decide`, `bv_decide` or `axiom`. Every public
+  `theorem` must be listed in `Audit.lean`; run `make audit-update` after adding
+  one and review the `audit.expected` diff (only `propext`, `Classical.choice`,
+  `Quot.sound`).
 - Use `nix develop -c make check` for the full check and `nix fmt` for the
   flake. `nix build` checks the distributable CLI.
 - Code, comments and documentation are in English.
@@ -64,11 +65,13 @@ Rules:
   new public theorem in `Audit.lean`.
 - Run `nix develop -c make audit` separately after changes to the logic.
   The pinned leanassay dependency lives only in `audit/`. The audit checks
-  optional lower and upper lengths against `LenOk` and OpenAPI response
-  dispatch against the first declared key in exact, class, default order.
-  These two functions affect multiple JSON keywords and the selection of
-  contracts for comparison. A mutation run samples implementations, so its
-  verdicts do not establish correctness of the entire checker.
+  optional lower and upper lengths against `LenOk`, numeric bound validators and
+  subsumption (`lowerB`, `upperB`, `lowerSub`, `upperSub`) against `LowerOk` and
+  `UpperOk`, bilateral change classification (`classifyChange`), and OpenAPI
+  response dispatch against the first declared key in exact, class, default
+  order (including unrelated distractor keys). A mutation run samples
+  implementations, so its verdicts do not establish correctness of the entire
+  checker.
 - Axioms and theorems about recursive schema languages are checked by Lean.
   The full inclusion relation quantifies over arbitrary JSON values and
   cannot be evaluated as a Boolean mutation oracle. Keep the CLI differential

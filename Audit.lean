@@ -144,3 +144,12 @@ import Leanpact
 #print axioms Leanpact.Examples.tied_minimum_label
 #print axioms Leanpact.Examples.integer_overlap
 #print axioms Leanpact.compareSchemas_exact
+#print axioms Leanpact.jsonEqB_iff
+#print axioms Leanpact.jsonEqListB_iff
+#print axioms Leanpact.jsonEqObjSubB_iff
+#print axioms Leanpact.jsonEqObjHasB_iff
+#print axioms Leanpact.jsonEq_trans
+#print axioms Leanpact.jsonEqList_trans
+#print axioms Leanpact.jsonEqObjHas_trans
+#print axioms Leanpact.jsonEqObjHas_lift
+#print axioms Leanpact.jsonEqObjSub_trans

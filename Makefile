@@ -1,17 +1,18 @@
 # Run the targets inside the dev shell: `nix develop -c make check`.
 
 BIN := .lake/build/bin/leanpact
-LEAN_SOURCES := Leanpact.lean Leanpact Main.lean Tests.lean Audit.lean
+LEAN_SOURCES := Leanpact.lean Leanpact Main.lean Tests.lean Audit.lean scripts/TestUnicode.lean
 
-.PHONY: build test cli-test suite-test check-source keel audit-axioms audit audit-update format format-check check
-
+.PHONY: build
 build:
 	lake build --wfail
 
+.PHONY: test
 test: build
 	lake test
 
 # End-to-end CLI tests, cross-checked against python-jsonschema.
+.PHONY: cli-test
 cli-test: build
 	python3 -I scripts/check_cli.py $(BIN)
 	python3 -I scripts/check_core.py $(BIN)
@@ -34,50 +35,58 @@ browser-test: build
 	node playground/test-browser.mjs $(BIN)
 
 # Pinned official JSON Schema Test Suite (Draft 2020-12) validation.
+.PHONY: suite-test
 suite-test: build
 	python3 -I scripts/check_suite.py $(BIN)
 
-# Reject forbidden proof shortcuts and require every theorem to be audited.
+# Ensure the active Lean compiler matches lean-toolchain.
+.PHONY: check-toolchain
+check-toolchain:
+	@python3 -I -c 'import pathlib, re, subprocess, sys; raw = pathlib.Path("lean-toolchain").read_text().strip(); ver = raw.split(":")[-1].lstrip("v"); out = subprocess.check_output(["lean", "--version"], text=True).strip(); sys.exit(0 if re.search(r"\bversion\s+" + re.escape(ver) + r"\b", out) else (sys.stderr.write(f"Lean toolchain mismatch: expected {ver} from {raw}, got: {out}\n") or 1))'
+
+# Reject forbidden proof shortcuts and require every public theorem to be audited.
+.PHONY: check-source
 check-source:
 	@set -eu; \
-	if grep -rnE '(^|[^[:alnum:]_])(sorry|admit|native_decide)([^[:alnum:]_]|$$)|(^|[[:space:]])axiom[[:space:]]' \
-		Leanpact.lean Leanpact Main.lean Tests.lean; then \
+	if grep -rnE '(^|[^[:alnum:]_])(sorry|admit|native_decide|bv_decide)([^[:alnum:]_]|$$)|(^|[[:space:]])axiom[[:space:]]' \
+		$(LEAN_SOURCES); then \
 		printf 'Forbidden proof or declaration syntax\n' >&2; \
 		exit 1; \
 	fi
-	@set -eu; missing=$$(for t in $$(grep -rhE '^theorem ' Leanpact | sed -E 's/^theorem ([^ ]+).*/\1/'); do \
-		grep -qE "^#print axioms Leanpact\.((Examples|Recursive)\.)?$$t\$$" Audit.lean || echo "$$t"; \
-	done); \
-	if [ -n "$$missing" ]; then \
-		printf 'Unaudited theorems (missing #print axioms in Audit.lean):\n%s\n' "$$missing" >&2; \
-		exit 1; \
-	fi
+	python3 -I scripts/check_theorems.py
 
 # Check sources with leankeel and compare `#print axioms` with audit.expected.
+.PHONY: keel
 keel: build
 	leankeel --output text source check-source --config leankeel.toml --paths $(LEAN_SOURCES)
 
+.PHONY: audit-axioms
 audit-axioms: check-source keel
 	@set -eu; \
-	output=$$(mktemp ./audit.out.XXXXXX); \
+	output=$$(mktemp "$${TMPDIR:-/tmp}/leanpact-audit.XXXXXX"); \
 	trap 'rm -f "$$output"' EXIT; \
 	lake env lean -DwarningAsError=true Audit.lean > "$$output"; \
 	awk -f scripts/check-axioms.awk "$$output"; \
 	diff -u audit.expected "$$output"
 
 # Regenerate audit.expected after adding theorems.
+.PHONY: audit-update
 audit-update: check-source build
 	lake env lean -DwarningAsError=true Audit.lean > audit.expected
 	awk -f scripts/check-axioms.awk audit.expected
 
+.PHONY: format
 format:
 	treefmt
 
+.PHONY: format-check
 format-check:
 	treefmt --ci
 
-check: format-check audit-axioms test cli-test suite-test distribution-test
+.PHONY: check
+check: check-toolchain format-check audit-axioms test cli-test suite-test distribution-test
 
 # Mutation testing is a separate, opt-in dependency graph.
+.PHONY: audit
 audit:
 	lake -d audit build --wfail
