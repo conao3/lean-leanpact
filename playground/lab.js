@@ -146,6 +146,15 @@ function showFinding(title, detail, raw, label) {
     article.append(figure);
   }
   if (detail.minimality?.proven) article.append(node("p","Proved minimum cost " + detail.minimality.cost));
+  if (detail.unsupported) {
+    const rows = ["old","new"].flatMap(side =>
+      (detail.unsupported[side] || []).map(value => side.toUpperCase() + ": " + value));
+    if (rows.length) {
+      const figure = node("figure");
+      figure.append(node("figcaption","UNSUPPORTED"),node("pre",rows.join("\n")));
+      article.append(figure);
+    }
+  }
   $("findings").append(article); $("findings").hidden = false;
 }
 function detailsForMode(data,raw) {
@@ -258,8 +267,9 @@ function cancel() {
 async function run() {
   const id = cancel();
   if (mode !== "openapi") for (const [label, area] of [["Old",oldInput],["New",newInput]]) {
-    try { JSON.parse(area.value); } catch {
-      state("error", label + " schema is not JSON", "Complete the JSON document, then run the check again."); return;
+    try { JSON.parse(area.value); } catch (err) {
+      const detail = err instanceof Error && err.message ? " (" + err.message + ")" : "";
+      state("error", label + " schema is not JSON", "Complete the JSON document, then run the check again" + detail + "."); return;
     }
   }
   state("waiting","Checking the pair…","Running the native Lean checker.");

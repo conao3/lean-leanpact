@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import threading
+import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import urlsplit
 
@@ -30,8 +31,12 @@ def worker(binary, mode):
         raise SystemExit("Unknown command")
     # A fresh single-threaded process applies limits before exec; no threaded preexec_fn.
     import resource
-    for cap, value in [(resource.RLIMIT_CPU, 3), (resource.RLIMIT_AS, 4 * 1024**3),
-                       (resource.RLIMIT_FSIZE, OUTPUT_LIMIT), (resource.RLIMIT_CORE, 0)]:
+    limits = [(resource.RLIMIT_CPU, 3), (resource.RLIMIT_FSIZE, OUTPUT_LIMIT),
+              (resource.RLIMIT_CORE, 0)]
+    # macOS reserves multi-hundred-GiB virtual address regions for dyld/malloc zones.
+    if sys.platform.startswith("linux"):
+        limits.append((resource.RLIMIT_AS, 4 * 1024**3))
+    for cap, value in limits:
         prior = resource.getrlimit(cap)[1]
         bound = value if prior == resource.RLIM_INFINITY else min(prior, value)
         resource.setrlimit(cap, (bound, bound))
@@ -45,28 +50,48 @@ class Problem(Exception):
         self.status = status
 
 
-def check(binary, mode, old, new):
+def log_failure(mode, reason, exit_code, signal_num, duration_ms):
+    sys.stderr.write(
+        f"leanpact-playground: failure mode={mode} reason={reason} "
+        f"exit={exit_code} signal={signal_num} duration_ms={duration_ms}\n"
+    )
+    sys.stderr.flush()
+
+
+def check(binary, mode, old, new, log_failures=False):
     with tempfile.TemporaryDirectory(prefix="leanpact-") as tmp:
         root = Path(tmp)
         for filename, src in [("old.json", old), ("new.json", new)]:
             (root / filename).write_bytes(src)
         with (root / "out").open("w+b") as out:
+            t0 = time.monotonic()
             try:
                 proc = subprocess.run([sys.executable, "-I", "-B", str(HERE / "server.py"),
                                        "--worker", str(binary), mode], cwd=root,
                                       stdin=subprocess.DEVNULL, stdout=out,
                                       stderr=subprocess.DEVNULL, timeout=TIMEOUT, check=False)
             except subprocess.TimeoutExpired as exc:
+                if log_failures:
+                    elapsed_ms = int((time.monotonic() - t0) * 1000)
+                    log_failure(mode, "timeout", "none", "none", elapsed_ms)
                 raise Problem(503, "The verifier reached its time limit. Try smaller schemas.") from exc
+            elapsed_ms = int((time.monotonic() - t0) * 1000)
             out.seek(0)
             result = out.read(OUTPUT_LIMIT + 1)
         if len(result) > OUTPUT_LIMIT or proc.returncode not in range(4):
+            if log_failures:
+                rc = proc.returncode
+                exit_str = "none" if rc < 0 else str(rc)
+                sig_str = str(-rc) if rc < 0 else "none"
+                log_failure(mode, "resource-or-exit", exit_str, sig_str, elapsed_ms)
             raise Problem(503, "The verifier could not finish within its resource limits.")
         try:
             obj = json.loads(result, parse_int=str, parse_float=str)
             if not isinstance(obj, dict) or obj.get("result") != CODES[proc.returncode]:
                 raise ValueError()
         except (ValueError, RecursionError) as exc:
+            if log_failures:
+                log_failure(mode, "invalid-output", str(proc.returncode), "none", elapsed_ms)
             raise Problem(502, "The verifier did not return a complete result.") from exc
         return result  # Do not re-encode numbers or change the CLI's counterexample.
 
@@ -75,9 +100,10 @@ class Server(ThreadingHTTPServer):
     daemon_threads = True
     request_queue_size = 16
 
-    def __init__(self, port, binary, public_origin=None):
+    def __init__(self, port, binary, public_origin=None, log_failures=False):
         super().__init__(("127.0.0.1", port), Handler)
         self.binary = binary
+        self.log_failures = log_failures
         self.slots = threading.BoundedSemaphore(24)
         self.jobs = threading.BoundedSemaphore(2)
         p = self.server_address[1]
@@ -151,7 +177,7 @@ class Handler(BaseHTTPRequestHandler):
     def log_message(self, *args):
         pass  # Do not collect submitted schemas, paths, or per-request analytics.
 
-    def send_body(self, status, data, mime="application/json"):
+    def send_body(self, status, data, mime="application/json", head_only=False):
         self.send_response(status)
         self.send_header("Content-Type", mime)
         self.send_header("Content-Length", str(len(data)))
@@ -162,28 +188,51 @@ class Handler(BaseHTTPRequestHandler):
                          "style-src 'self'; img-src 'self'; connect-src 'self'; "
                          "frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
         self.end_headers()
-        self.wfile.write(data)
+        if not head_only:
+            self.wfile.write(data)
 
-    def fail(self, status, message):
-        self.send_body(status, json.dumps({"error": message}).encode())
+    def fail(self, status, message, head_only=False):
+        self.send_body(status, json.dumps({"error": message}).encode(), head_only=head_only)
 
-    def origin_ok(self):
+    def host_ok(self):
         hosts = self.headers.get_all("Host", [])
+        return self.server.origins.get(hosts[0]) if len(hosts) == 1 else None
+
+    def get_origin_ok(self):
+        match = self.host_ok()
+        if not match:
+            return False
         origins = self.headers.get_all("Origin", [])
-        match = self.server.origins.get(hosts[0]) if len(hosts) == 1 else None
-        return match and (not origins or origins == [match]) and (
-            self.headers.get("Sec-Fetch-Site") != "cross-site")
+        if origins and origins != [match]:
+            return False
+        if self.headers.get("Sec-Fetch-Site") == "cross-site":
+            fetch_mode = self.headers.get("Sec-Fetch-Mode")
+            if fetch_mode and fetch_mode != "navigate":
+                return False
+        return True
+
+    def post_origin_ok(self):
+        match = self.host_ok()
+        origins = self.headers.get_all("Origin", [])
+        return bool(match and (not origins or origins == [match]) and (
+            self.headers.get("Sec-Fetch-Site") != "cross-site"))
+
+    def serve_static(self, head_only=False):
+        if not self.get_origin_ok():
+            return self.fail(403, "Host or origin not allowed.", head_only=head_only)
+        asset = ROUTES.get(urlsplit(self.path).path)
+        if not asset:
+            return self.fail(404, "Not found.", head_only=head_only)
+        self.send_body(200, (HERE / asset[0]).read_bytes(), asset[1], head_only=head_only)
 
     def do_GET(self):
-        if not self.origin_ok():
-            return self.fail(403, "Host or origin not allowed.")
-        asset = ROUTES.get(self.path)
-        if not asset:
-            return self.fail(404, "Not found.")
-        self.send_body(200, (HERE / asset[0]).read_bytes(), asset[1])
+        self.serve_static(head_only=False)
+
+    def do_HEAD(self):
+        self.serve_static(head_only=True)
 
     def do_POST(self):
-        if not self.origin_ok():
+        if not self.post_origin_ok():
             return self.fail(403, "Host or origin not allowed.")
         mode = COMMANDS.get(self.path)
         if mode is None:
@@ -216,7 +265,8 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.jobs.acquire(blocking=False):
             return self.fail(429, "The verifier is busy. Please retry.")
         try:
-            self.send_body(200, check(self.server.binary, mode, old, new))
+            self.send_body(200, check(self.server.binary, mode, old, new,
+                                      log_failures=self.server.log_failures))
         except Problem as exc:
             self.fail(exc.status, str(exc))
         finally:
@@ -228,6 +278,8 @@ def main():
     parser.add_argument("--bin", required=True, help="Path to the native leanpact executable")
     parser.add_argument("--port", type=int, default=8765)
     parser.add_argument("--public-origin", help="Exact HTTPS origin of an optional same-host reverse proxy")
+    parser.add_argument("--log-failures", action="store_true",
+                        help="Log failed verifier runs to stderr without input data")
     args = parser.parse_args()
     if os.name != "posix":
         parser.error("POSIX resource limits are required; on Windows use WSL.")
@@ -243,7 +295,7 @@ def main():
         if not u.hostname or u.username or u.password or u.scheme != "https" or (
                 args.public_origin != "https://" + u.netloc):
             parser.error("--public-origin requires an exact https://host[:port] origin without a path")
-    with Server(args.port, binary, args.public_origin) as server:
+    with Server(args.port, binary, args.public_origin, log_failures=args.log_failures) as server:
         print(f"leanpact Lab: http://127.0.0.1:{server.server_address[1]}", flush=True)
         try:
             server.serve_forever()

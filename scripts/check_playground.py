@@ -48,11 +48,19 @@ class LabTest(unittest.TestCase):
         return status, json.loads(raw)
 
     def test_static_allowlist(self):
-        for path in ["/", "/lab.css", "/lab.js"]:
+        for path in ["/", "/lab.css", "/lab.js", "/?ref=readme"]:
             with self.subTest(path=path):
-                status, _, headers = self.fetch("GET", path)
+                status, body, headers = self.fetch("GET", path)
                 self.assertEqual(status, 200)
+                self.assertGreater(len(body), 0)
                 self.assertIn("frame-ancestors 'none'", headers["Content-Security-Policy"])
+        for path in ["/", "/?ref=readme", "/lab.js"]:
+            with self.subTest(head=path):
+                status, body, headers = self.fetch("HEAD", path)
+                self.assertEqual(status, 200)
+                self.assertEqual(body, b"")
+                self.assertGreater(int(headers["Content-Length"]), 0)
+        self.assertEqual(self.fetch("HEAD", "/server.py")[0], 404)
         for path in ["/server.py", "/../Main.lean", "/%2e%2e/README.md", "/api/check"]:
             self.assertEqual(self.fetch("GET", path)[0], 404)
 
@@ -109,11 +117,47 @@ class LabTest(unittest.TestCase):
 
     def test_origin_binding(self):
         inp = {"old":"true","new":"true"}
+        self.assertEqual(self.fetch("GET", "/", headers={"Sec-Fetch-Site": "cross-site",
+                                                         "Sec-Fetch-Mode": "navigate"})[0], 200)
+        self.assertEqual(self.fetch("GET", "/lab.js", headers={"Sec-Fetch-Site": "cross-site",
+                                                               "Sec-Fetch-Mode": "no-cors"})[0], 403)
+        self.assertEqual(self.fetch("GET", "/", headers={"Host": "elsewhere.invalid"})[0], 403)
         self.assertEqual(self.request(inp, Origin="https://elsewhere.invalid")[0], 403)
         self.assertEqual(self.request(inp, Host="elsewhere.invalid")[0], 403)
         self.assertEqual(self.request(inp, **{"Sec-Fetch-Site":"cross-site"})[0], 403)
+        self.assertEqual(self.request(inp, **{"Sec-Fetch-Site":"cross-site",
+                                              "Sec-Fetch-Mode":"navigate"})[0], 403)
         self.assertEqual(self.request(inp, Host="lab.example", Origin="https://other.example")[0], 403)
         self.assertEqual(self.request(inp, Host="lab.example", Origin="https://lab.example")[0], 200)
+
+    def test_log_failures(self):
+        import tempfile
+        with tempfile.TemporaryDirectory() as tmp:
+            fake = Path(tmp) / "fake-leanpact"
+            fake.write_text("#!/bin/sh\nexit 9\n", encoding="utf-8")
+            fake.chmod(0o755)
+            proc = subprocess.Popen(
+                [sys.executable, "-B", str(ROOT / "playground/server.py"), "--bin", str(fake),
+                 "--port", "0", "--log-failures"],
+                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                env={**os.environ, "PYTHONDONTWRITEBYTECODE": "1"}, text=True)
+            try:
+                port = urlsplit(proc.stdout.readline().strip().split()[-1]).port
+                conn = http.client.HTTPConnection("127.0.0.1", port, timeout=10)
+                try:
+                    payload = json.dumps({"old": '{"title":"SECRET_SCHEMA_CANARY"}', "new": "true"})
+                    conn.request("POST", "/api/check", body=payload,
+                                 headers={"Content-Type": "application/json"})
+                    resp = conn.getresponse()
+                    resp.read()
+                    self.assertEqual(resp.status, 503)
+                finally:
+                    conn.close()
+            finally:
+                proc.terminate()
+                _, err = proc.communicate(timeout=5)
+            self.assertIn("leanpact-playground: failure mode=check reason=resource-or-exit exit=9 signal=none duration_ms=", err)
+            self.assertNotIn("SECRET_SCHEMA_CANARY", err)
 
 
 if __name__ == "__main__":

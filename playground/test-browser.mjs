@@ -112,6 +112,8 @@ try {
   assert.equal(await get("res-title"), "Values gained and lost");
   assert.deepEqual(await evaluate("Array.from(document.querySelectorAll('#findings pre'), p=>p.textContent)"), ["10","21"]);
   await choose("equal"); await expect("compatible"); assert.equal(await get("res-title"), "Equivalent");
+  await choose("unknown"); await expect("unknown");
+  assert.ok((await get("findings")).includes("#/pattern"));
   await choose("widen"); await expect("incompatible"); assert.equal(await get("res-title"), "Widened");
   await mode("openapi"); await expect("incompatible");
   assert.match(await get("findings"), /POST \/pets/);
@@ -128,6 +130,7 @@ try {
   await evaluate("old.value='{';old.dispatchEvent(new Event('input'))"); await expect("waiting");
   await call("Input.dispatchKeyEvent",{type:"keyDown",key:"Enter",code:"Enter",modifiers:2,windowsVirtualKeyCode:13});
   await expect("error");
+  assert.match(await get("message"), /\(.+\)\./);
   await evaluate("old.value='{\"const\":9007199254740993123456789}';document.getElementById('new').value='false';old.dispatchEvent(new Event('input'))");
   await click("run"); await expect("incompatible");
   assert.equal(await get("code"),"9007199254740993123456789");
