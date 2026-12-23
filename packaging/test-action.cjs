@@ -1,8 +1,9 @@
 'use strict';
 const assert=require('node:assert/strict');
+const {spawnSync}=require('node:child_process');
 const fs=require('node:fs');
 const path=require('node:path');
-const {check,render,workspaceFile,prNumber,comment}=require('../action/index.cjs');
+const {check,render,workspaceFile,prNumber,comment,formatError,errorCode}=require('../action/index.cjs');
 const {artifact,parseSums,obtain}=require('./npm/lib/native.cjs');
 (async()=>{
   const [binary,root,tmp,version,file,hash]=process.argv.slice(2);
@@ -23,12 +24,63 @@ const {artifact,parseSums,obtain}=require('./npm/lib/native.cjs');
   const changed = check(binary,'openapi',p,workspaceFile(root,'examples/openapi/pets-new.json'));
   assert.ok(render(changed).includes('    POST /pets  request  parameters/query:limit'));
   assert.ok(render({obj:{result:'incompatible'},raw:'9999999999999999999\n<!-- injected -->'}).includes('    9999999999999999999\n    <!-- injected -->'));
+  // Unknown output renders reasonCode and top-8 unsupported items with overflow notice.
+  const unsup=check(binary,'check',workspaceFile(root,'examples/unsupported-regex.json'),a);
+  assert.equal(unsup.code,2);
+  const renderedUnsup=render(unsup);
+  assert.ok(renderedUnsup.includes('    Reason code: unsupported-keyword'),renderedUnsup);
+  assert.ok(renderedUnsup.includes('    Unsupported in old: #/properties/email/pattern'),renderedUnsup);
+  const manyOld=Array.from({length:10},(_,i)=>'#/old/'+i);
+  const manyNew=['#/new/0','#/new/1'];
+  const syntheticUnknown=render({
+    obj:{result:'unknown',message:'a schema uses keywords outside the supported subset',reasonCode:'unsupported-keyword',unsupported:{old:manyOld,new:manyNew}},
+    raw:'{"result":"unknown"}'
+  });
+  assert.ok(syntheticUnknown.includes('    Reason code: unsupported-keyword'),syntheticUnknown);
+  assert.ok(syntheticUnknown.includes('    Unsupported in old: #/old/7'),syntheticUnknown);
+  assert.ok(!syntheticUnknown.includes('    Unsupported in old: #/old/8'),syntheticUnknown);
+  assert.ok(syntheticUnknown.includes('    (2 more in old; see JSON report.)'),syntheticUnknown);
+  assert.ok(syntheticUnknown.includes('    Unsupported in new: #/new/1'),syntheticUnknown);
+  // Error formatting preserves safe error codes while stripping CR/LF, %, control chars, ::, and bounding length <= 200.
+  const ctrl = String.fromCharCode(0, 27);
+  const injected=formatError(new Error('Native archive checksum mismatch\r\n%0A::warning title=pwn::injected' + ctrl + '[31m ' + 'x'.repeat(300)));
+  assert.ok(injected.startsWith('::error title=leanpact::'),injected);
+  assert.ok(injected.includes('E_CHECKSUM:'),injected);
+  assert.ok(injected.length<=200,`Expected <= 200 chars, got ${injected.length}`);
+  assert.ok(!/[\r\n%]/.test(injected),injected);
+  assert.ok(!injected.slice('::error title=leanpact::'.length).includes('::'),injected);
+  assert.equal(errorCode(new Error('Cannot fetch release archive: HTTP 404')),'E_FETCH');
+  assert.equal(errorCode(new Error('No native binary for linux/arm64')),'E_PLATFORM');
+  const badModeRun=spawnSync(process.execPath,[path.join(root,'action/index.cjs')],{
+    env:{...process.env,INPUT_MODE:'bad%0A::error::boom'},encoding:'utf8'
+  });
+  assert.equal(badModeRun.status,3);
+  assert.ok(badModeRun.stderr.includes('E_MODE: Unsupported mode'),badModeRun.stderr);
   assert.equal(prNumber({number:2,pull_request:{head:{repo:{full_name:'x/y'}},base:{repo:{full_name:'a/b'}}}},'a/b'),null);
   let calls=[];
   const same={number:2,pull_request:{head:{repo:{full_name:'a/b'}},base:{repo:{full_name:'a/b'}}}};
-  global.fetch=async (url,opts)=>{calls.push([url,opts.method]);return Response.json(opts.method==='GET'?[{id:101,user:{id:41898282,login:'github-actions[bot]'},body:'<!-- leanpact:compatibility:v1 -->\nprevious'}]:{});};
+  // Case 1: GITHUB_TOKEN / App fallback when GET /user returns 403 -> matches github-actions[bot].
+  global.fetch=async (url,opts)=>{
+    calls.push([String(url),opts.method]);
+    if (String(url)==='https://api.github.com/user') return new Response('forbidden',{status:403});
+    return Response.json(opts.method==='GET'?[{id:101,user:{id:41898282,login:'github-actions[bot]'},body:'<!-- leanpact:compatibility:v1 -->\nprevious'}]:{});
+  };
   await comment(same,'a/b','test-token','new summary');
-  assert.deepEqual(calls.map(c=>c[1]),['GET','PATCH']);
+  assert.deepEqual(calls.map(c=>c[1]),['GET','GET','PATCH']);
+  assert.ok(calls[2][0].endsWith('/issues/comments/101'));
+  // Case 2: PAT token where GET /user succeeds -> updates the PAT user's own existing comment.
+  calls=[];
+  global.fetch=async (url,opts)=>{
+    calls.push([String(url),opts.method]);
+    if (String(url)==='https://api.github.com/user') return Response.json({id:77777,login:'pat-bot'});
+    return Response.json(opts.method==='GET'?[
+      {id:101,user:{id:41898282,login:'github-actions[bot]'},body:'<!-- leanpact:compatibility:v1 -->\nbot comment'},
+      {id:202,user:{id:77777,login:'pat-bot'},body:'<!-- leanpact:compatibility:v1 -->\npat comment'}
+    ]:{});
+  };
+  await comment(same,'a/b','pat-token','updated summary');
+  assert.deepEqual(calls.map(c=>c[1]),['GET','GET','PATCH']);
+  assert.ok(calls[2][0].endsWith('/issues/comments/202'));
   calls=[];await comment({},'a/b','test-token','unused');assert.equal(calls.length,0);
   const art=artifact(version);assert.throws(()=>artifact('../invalid'));
   assert.equal(parseSums(hash+'  '+art)[art],hash);assert.throws(()=>parseSums(hash+'  '+art+'\n'+hash+'  '+art));

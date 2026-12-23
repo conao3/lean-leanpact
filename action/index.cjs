@@ -7,23 +7,74 @@ const {version: defaultVersion} = require('../packaging/npm/package.json');
 const marker='<!-- leanpact:compatibility:v1 -->';
 const modes=['check','diff','openapi'];
 const statuses=['compatible','incompatible','unknown','error'];
+function fail(code, message) {
+  const err = new Error(message);
+  err.code = code;
+  return err;
+}
+function errorCode(err) {
+  if (typeof err?.code === 'string' && /^E_[A-Z_]+$/.test(err.code)) return err.code;
+  const msg = typeof err?.message === 'string' ? err.message : '';
+  if (/mode/i.test(msg)) return 'E_MODE';
+  if (/workspace|regular document|ENOENT|EACCES|EISDIR/i.test(msg)) return 'E_PATH';
+  if (/No native binary/i.test(msg)) return 'E_PLATFORM';
+  if (/release version/i.test(msg)) return 'E_VERSION';
+  if (/checksum/i.test(msg)) return 'E_CHECKSUM';
+  if (/Cannot fetch|HTTP \d+/i.test(msg)) return 'E_FETCH';
+  if (/archive|executable/i.test(msg)) return 'E_ARCHIVE';
+  if (/checker/i.test(msg)) return 'E_CHECKER';
+  return 'E_EXEC';
+}
+function formatError(err) {
+  const code = errorCode(err);
+  const raw = typeof err?.message === 'string' ? err.message : '';
+  let ascii = '';
+  for (let i = 0; i < raw.length; i++) {
+    const c = raw.charCodeAt(i);
+    ascii += (c >= 0x20 && c <= 0x7e && c !== 0x25) ? raw[i] : ' ';
+  }
+  const clean = ascii.replace(/::+/g, ':').replace(/\s+/g, ' ').trim();
+  const detail = clean
+    ? (code + ': ' + clean).slice(0, 130)
+    : code + ': Check the release version, platform, input paths and permissions';
+  return '::error title=leanpact::Unable to execute the comparison (' + detail + ').';
+}
 function workspaceFile(workspace, value) {
-  if (!value || path.isAbsolute(value)) throw Error('Use workspace-relative document paths');
+  if (!value || path.isAbsolute(value)) throw fail('E_PATH', 'Use workspace-relative document paths');
   const root=fs.realpathSync(workspace), file=fs.realpathSync(path.join(root,value));
   const rel=path.relative(root,file);
-  if (!rel || rel==='..' || rel.startsWith('..'+path.sep) || path.isAbsolute(rel)) throw Error('Input is outside the workspace');
+  if (!rel || rel==='..' || rel.startsWith('..'+path.sep) || path.isAbsolute(rel)) throw fail('E_PATH', 'Input is outside the workspace');
   const st=fs.statSync(file);
-  if (!st.isFile() || st.size>16*1024*1024) throw Error('Expected a regular document of at most 16 MiB');
+  if (!st.isFile() || st.size>16*1024*1024) throw fail('E_PATH', 'Expected a regular document of at most 16 MiB');
   return file;
 }
 function check(binary, mode, oldFile, newFile) {
-  if (!modes.includes(mode)) throw Error('mode must be check, diff or openapi');
+  if (!modes.includes(mode)) throw fail('E_MODE', 'mode must be check, diff or openapi');
   const env=Object.fromEntries(['SystemRoot','WINDIR','LANG','LC_ALL','TMPDIR','TEMP','TMP'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
   const r=spawnSync(binary,[mode,'--json',oldFile,newFile],{encoding:'utf8',timeout:90000,maxBuffer:2*1024*1024,env,shell:false});
-  if (r.error || r.signal) throw Error('Native checker failed or exceeded its resource limit');
+  if (r.error || r.signal) throw fail('E_CHECKER', 'Native checker failed or exceeded its resource limit');
   const obj=JSON.parse(r.stdout);
-  if (!statuses.includes(obj.result) || obj.result!==statuses[r.status]) throw Error('Unexpected checker output or exit code');
+  if (!statuses.includes(obj.result) || obj.result!==statuses[r.status]) throw fail('E_CHECKER', 'Unexpected checker output or exit code');
   return {obj,raw:r.stdout.trim(),code:r.status};
+}
+function appendUnsupportedList(lines, side, items) {
+  if (!Array.isArray(items) || !items.length) return;
+  for (const item of items.slice(0, 8)) {
+    lines.push('Unsupported in ' + side + ': ' + item);
+  }
+  if (items.length > 8) {
+    lines.push('(' + (items.length - 8) + ' more in ' + side + '; see JSON report.)');
+  }
+}
+function appendUnknownDetails(lines, source) {
+  if (!source || typeof source !== 'object') return;
+  if (typeof source.reasonCode === 'string' && source.reasonCode) {
+    lines.push('Reason code: ' + source.reasonCode);
+  }
+  if (source.unsupported && typeof source.unsupported === 'object') {
+    appendUnsupportedList(lines, 'old', source.unsupported.old);
+    appendUnsupportedList(lines, 'new', source.unsupported.new);
+  }
 }
 function render(result) {
   // Indented code cannot close a fence, form a mention, or inject an HTML tag.
@@ -32,6 +83,12 @@ function render(result) {
   if (obj.change && obj.forward && obj.reverse) {
     lines.push('Change: ' + obj.change, obj.message,
       'Old to new: ' + obj.forward.result, 'New to old: ' + obj.reverse.result);
+    if (obj.result === 'unknown') {
+      if (obj.forward.result === 'unknown') appendUnknownDetails(lines, obj.forward);
+      else if (obj.reverse.result === 'unknown' && typeof obj.reverse.reasonCode === 'string') {
+        lines.push('Reason code: ' + obj.reverse.reasonCode);
+      }
+    }
   } else if (obj.diagnostic) {
     lines.push(obj.diagnostic.reason);
     if (obj.diagnostic.precise) {
@@ -43,8 +100,9 @@ function render(result) {
       lines.push(f.operation + '  ' + f.direction + '  ' + f.location + '  ' + f.message);
     }
     if (obj.findings.length > 8) lines.push('More findings in the JSON report.');
-  } else if (obj.message) {
-    lines.push(obj.message);
+  } else {
+    if (obj.message) lines.push(obj.message);
+    if (obj.result === 'unknown') appendUnknownDetails(lines, obj);
   }
   const detail = lines.join('\n').slice(0, 1600).replace(/[\u0000-\u0009\u000b-\u001f\u007f]/g,' ');
   const context = detail ? detail.split('\n').map(line=>'    '+line).join('\n')+'\n\n' : '';
@@ -66,10 +124,19 @@ async function comment(event, repo, token, body) {
     if (!r.ok) throw Error('GitHub API returned HTTP '+r.status);
     return r.json();
   }
+  const viewerId=await (async()=>{
+    try {
+      const r=await fetch('https://api.github.com/user',{method:'GET',headers,redirect:'error',signal:AbortSignal.timeout(20000)});
+      if (!r.ok) return null;
+      const me=await r.json();
+      return Number.isSafeInteger(me?.id) && me.id>0 ? me.id : null;
+    } catch { return null; }
+  })();
+  const isOwnUser=u=>viewerId!==null ? u?.id===viewerId : (u?.id===41898282 && u?.login==='github-actions[bot]');
   const collection='/issues/'+number+'/comments';
   for(let page=1;page<=20;page++) {
     const comments=await api(collection+'?per_page=100&page='+page);
-    const previous=comments.find(c=>c.user?.id===41898282 && c.user?.login==='github-actions[bot]' && typeof c.body==='string' && c.body.startsWith(marker+'\n') && Number.isSafeInteger(c.id));
+    const previous=comments.find(c=>isOwnUser(c.user) && typeof c.body==='string' && c.body.startsWith(marker+'\n') && Number.isSafeInteger(c.id));
     if (previous) {await api('/issues/comments/'+previous.id,'PATCH',{body:marker+'\n'+body});return;}
     if (comments.length<100) {await api(collection,'POST',{body:marker+'\n'+body});return;}
   }
@@ -78,7 +145,7 @@ async function comment(event, repo, token, body) {
 async function main() {
   const input=k=>process.env['INPUT_'+k.toUpperCase()] || '';
   const mode=input('mode')||'check';
-  if (!modes.includes(mode)) throw Error('Unsupported mode');
+  if (!modes.includes(mode)) throw fail('E_MODE', 'Unsupported mode');
   const oldFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('old')), newFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('new'));
   const {dir,binary}=await obtain(input('version')||defaultVersion,{sha:input('sha256'),remoteSums:true,tmp:process.env.RUNNER_TEMP});
   let result;
@@ -94,5 +161,5 @@ async function main() {
   }
   process.exitCode=result.code;
 }
-if (require.main===module) main().catch(()=>{console.error('::error title=leanpact::Unable to execute the comparison. Check the release version, platform, input paths and permissions.');process.exitCode=3;});
-module.exports={check,render,workspaceFile,prNumber,comment};
+if (require.main===module) main().catch(err=>{console.error(formatError(err));process.exitCode=3;});
+module.exports={check,render,workspaceFile,prNumber,comment,formatError,errorCode};
