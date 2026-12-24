@@ -115,41 +115,6 @@ def rawJsonDepthExceeded (limit : Nat) (text : String) : Bool := Id.run do
         depth := depth - 1
   return false
 
-/-- Reject duplicate keys at the top-level JSON object (`depth == 1`) before
-`Lean.Json.parse` collapses object entries, without restricting nested schema objects. -/
-def checkTopLevelJsonKeys (text : String) : Except String Unit := do
-  let mut seen : Std.HashSet String := ∅
-  let mut depth : Nat := 0
-  let mut quoted := false
-  let mut escaped := false
-  let mut raw := ""
-  let mut last : Option String := none
-  for c in text.toList do
-    if quoted then
-      if depth == 1 then raw := raw.push c
-      if escaped then escaped := false
-      else if c == '\\' then escaped := true
-      else if c == '"' then
-        quoted := false
-        if depth == 1 then last := some raw
-    else if c.isWhitespace then continue
-    else if c == '"' then
-      quoted := true
-      raw := if depth == 1 then "\"" else ""
-      last := none
-    else
-      if c == ':' && depth == 1 then
-        if let some key := last then
-          let .ok (.str k) := Json.parse key | throw "invalid JSON key"
-          if seen.contains k then throw s!"duplicate URI key '{k}'"
-          seen := seen.insert k
-      if c == '{' || c == '[' then
-        depth := depth + 1
-      else if c == '}' || c == ']' then
-        depth := depth - 1
-      last := none
-  return ()
-
 /-- Check whether a parsed `Json` value exceeds nesting depth `limit` without
 converting numbers to `Rat`. -/
 def jsonDepthExceeded : Nat → Json → Bool

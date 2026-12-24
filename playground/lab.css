@@ -71,7 +71,7 @@ header {
   border-radius:6px;
 }
 .toplabel,.local,.eyebrow,figcaption,small {
-  font:600 11px/1.4 var(--mono);
+  font:600 12px/1.4 var(--mono);
   letter-spacing:.08em;
 }
 .toplabel {
@@ -127,7 +127,7 @@ h1 span {
 }
 .diagram {
   color:var(--leaf);
-  width:clamp(145px,22vw,235px);
+  width:260px;
   flex:none;
   border-radius:11px;
   background-color:var(--forest);
@@ -140,7 +140,7 @@ h1 span {
 }
 .diagram text {
   fill:#dfefd5;
-  font:9px var(--mono);
+  font:12px var(--mono);
   letter-spacing:.12em;
 }
 .bench,#result {
@@ -215,12 +215,12 @@ h2 {
   place-items:center;
   height:20px;
   width:20px;
-  font:11px var(--mono);
+  font:12px var(--mono);
 }
 small {
   margin-left:auto;
   color:var(--mute);
-  font-size:10px;
+  font-size:12px;
 }
 textarea {
   border:0;
@@ -308,10 +308,10 @@ figure {
 }
 figcaption {
   color:var(--orange);
-  font-size:10px;
+  font-size:12px;
 }
 figcaption span {
-  font:11px system-ui,sans-serif;
+  font:12px system-ui,sans-serif;
   letter-spacing:0;
   margin-left:8px;
   color:#c2d0bd;
@@ -354,7 +354,7 @@ footer {
   gap:8px;
   padding:19px 2px 24px;
   color:var(--mute);
-  font:11px/1.4 var(--mono);
+  font:12px/1.4 var(--mono);
 }
 .sr,.skip:not(:focus) {
   clip-path:inset(50%);

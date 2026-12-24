@@ -1,4 +1,5 @@
 import Leanpact
+import Leanpact.Examples
 
 /-! Axiom audit: every public theorem in `Leanpact` must use only standard Lean axioms. -/
 

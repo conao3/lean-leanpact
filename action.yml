@@ -10,10 +10,15 @@ inputs:
   mode:
     description: check (backward compatibility), diff (equivalence), or openapi (OpenAPI 3.0 or 3.1)
     default: check
+  registry:
+    description: Path inside the workspace to an offline JSON object mapping external URIs to schemas (check and diff only)
+  fail-on:
+    description: Lowest verdict that fails the step (incompatible, unknown, or never); execution errors and invalid input always fail
+    default: unknown
   version:
     description: Exact release version X.Y.Z (defaults to the action version)
   sha256:
-    description: Independently pinned 64-hex SHA-256 of the runner platform's native release archive; when omitted, fetches SHA256SUMS from the same GitHub Release
+    description: Independently pinned 64-hex SHA-256 of the runner platform's native release archive; when omitted, uses the digest embedded in a vX.Y.Z-action commit, or else SHA256SUMS from the same GitHub Release
   comment:
     description: Post or update a single comment on same-repository pull requests
     default: 'false'

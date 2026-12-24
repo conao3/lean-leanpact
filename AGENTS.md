@@ -25,7 +25,11 @@
 - `Leanpact/Check.lean` is `check`, the untrusted counterexample generator,
   and the main theorems `check_compatible_sound` and
   `check_incompatible_sound`.
-- `Leanpact/Examples.lean` holds kernel-evaluated examples.
+- `Leanpact/Core.lean` is the public entry point for the verified modules and
+  defines the schema constructors. It must not import a front end.
+  `Leanpact.lean` adds the front ends.
+- `Leanpact/Examples.lean` holds kernel-evaluated examples. Only `Tests.lean` and
+  `Audit.lean` import it.
 - `Leanpact/Json.lean` and `Leanpact/Cli.lean` are the unverified front end
   (JSON Schema translation, printing, CLI outcome). Any keyword the translation
   does not understand must be reported as unsupported, never ignored, unless it
@@ -42,8 +46,8 @@
   exercises a local archive, an offline npm install and mocked GitHub calls.
   For an approved patch release, run
   `gh workflow run release.yml --repo conao3/lean-leanpact --ref master -f version_bump=patch`.
-  This publishes GitHub assets and uses OIDC Trusted Publishing in the
-  `npm` environment by default. Append `-f dry_run=true` for validation only.
+  This publishes GitHub assets, tags `vX.Y.Z-action` with embedded digests and
+  uses OIDC Trusted Publishing in the `npm` environment by default. Append `-f dry_run=true` for validation only.
   See the [release runbook](docs/distribution.md#release-runbook).
 - `Main.lean` is the CLI; `Tests.lean` is the `lake test` driver;
   `scripts/check_cli.py` runs the CLI against `examples/` and cross-checks it

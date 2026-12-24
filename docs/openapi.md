@@ -43,6 +43,10 @@ Each effective pair of old and new selectors is compared once. A response findin
 - In [OpenAPI 3.0](https://spec.openapis.org/oas/v3.0.4.html#schema-object), `nullable: true` adds null to a type declared on the same Schema Object. Constraints such as `enum` and `allOf` can still exclude null. Boolean `exclusiveMinimum` and `exclusiveMaximum` modify their matching numeric bounds. A local [Reference Object](https://spec.openapis.org/oas/v3.0.4.html#reference-object) replaces its siblings. Arrays require `items`. The supported subset covers ordinary scalar bounds, object and array constraints, and `allOf`, `oneOf`, `anyOf` and `not`.
 - In [OpenAPI 3.1](https://spec.openapis.org/oas/v3.1.1.html#schema-object), use a type union such as `type: [string, "null"]` and numeric exclusive bounds. Validation siblings of a schema reference apply alongside the referenced schema. The checker conservatively reports `unknown` for a sibling `unevaluatedProperties` or `unevaluatedItems` whose evaluation depends on annotations from the reference.
 
+### Specification extensions
+
+Fields whose names start with `x-` are ignored wherever OpenAPI 3.0 or 3.1 allows [specification extensions](https://spec.openapis.org/oas/v3.1.1.html#specification-extensions), including Schema Objects, the Paths Object and the Responses Object. They carry vendor metadata, so a constraint expressed only in an extension such as `x-nullable` has no effect on the verdict. Property, component and parameter names may start with `x-` and are compared like any other name. Any other unsupported field yields `unknown`.
+
 ## Proofs and limits
 
 The executable uses `Leanpact.apiDirectedCheck`. In [OpenApi.lean](../Leanpact/OpenApi.lean), `apiRequestCompatible` and `apiResponseCompatible` prove the inclusion direction for parsed schemas. `apiRequestWitness` and `apiResponseWitness` prove which schema accepts and which rejects a breaking value. `apiResponseCases_iff` proves that the deduplicated selector pairs cover exactly the cases produced by status dispatch. Schema witnesses are serialized, parsed back and validated again.
@@ -55,7 +59,7 @@ The parser, dialect conversion, contract extraction and reporting are outside th
 
 ## Machine output
 
-Exit codes are 0 for compatible, 1 for incompatible, 2 for unknown and 3 for invalid input or arguments. The JSON report contains `result`, `message`, `operationCounts` with old and new counts, and `findings`. Findings include `operation`, `location`, `direction`, `result`, `message` and an optional `counterexample`. Check for presence of the field because null is a valid witness. Structural changes such as removed operations can break compatibility without a JSON witness.
+Exit codes are 0 for compatible, 1 for incompatible, 2 for unknown and 3 for invalid input or arguments. The JSON report always contains `result`, `message`, `operationCounts` with old and new counts, and `findings`. When an error or an unsupported feature prevents the comparison, both counts are zero and `findings` is empty. Findings include `operation`, `location`, `direction`, `result`, `message` and an optional `counterexample`. Check for presence of the field because null is a valid witness. Structural changes such as removed operations can break compatibility without a JSON witness.
 
 For a certified minimum the finding also contains `minimality` with `proven: true`, `metric: "witnessCost"` and the numeric `cost`. This certificate applies to the selected contract boundary after re-parsing the witness. For example, the finite source domain is the old schema for a request and the new schema for a response. Other valid counterexamples can omit `minimality` entirely.
 

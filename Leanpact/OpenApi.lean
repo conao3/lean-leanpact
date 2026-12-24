@@ -100,9 +100,11 @@ private def optionalBool (j : Json) (k p : String) : M Bool :=
   | none => pure false
   | some (.bool b) => pure b
   | _ => bad s!"{p}/{k}: expected a boolean"
+/-- Specification extensions carry vendor metadata and never affect a contract. -/
+private def isExtension (k : String) : Bool := k.startsWith "x-"
 private def only (p : String) (j : Json) (keys : List String) : M Unit := do
   for (k,_) in ← pairs p j do
-    if !keys.contains k then unknown s!"{p}/{k}: unsupported OpenAPI field"
+    if !isExtension k && !keys.contains k then unknown s!"{p}/{k}: unsupported OpenAPI field"
 private def emptyObj := Json.mkObj []
 
 private def parseDoc (p s : String) : M Json := do
@@ -203,7 +205,7 @@ private def expand (doc j : Json) (p : String) (seen : List String) (fuel : Nat)
         if ["$id","$dynamicRef","$anchor","$dynamicAnchor","readOnly","writeOnly","discriminator",
             "xml","nullable","$vocabulary"].contains k then
           liftM (unknown s!"{p}/{k}: unsupported direction-dependent keyword, dialect, or reference scope")
-        if ["$ref","example","externalDocs"].contains k then continue
+        if ["$ref","example","externalDocs"].contains k || isExtension k then continue
         let mut val := v
         if eachSchemaKey k then
           if let .obj fields := v then
@@ -309,6 +311,7 @@ private def project (doc : Json) (p : String) : M (List Op) := do
   let paths ← pairs (p++"/paths") (← get doc "paths" p)
   let mut ops := []
   for (path,rawItem) in paths do
+    if isExtension path then continue
     if !path.startsWith "/" then unknown s!"{p}/paths/{path}: unsupported path key"
     if is30 doc && (at? rawItem "$ref").isSome then unknown s!"{p}{path}: unsupported 3.0 Path Item reference"
     let pathItem ← objectRef doc rawItem "pathItems" (p++path)
@@ -329,6 +332,7 @@ private def project (doc : Json) (p : String) : M (List Op) := do
         body := some (← content doc (← get b "content" name) (name ++ "/requestBody/content"))
       let mut rs := []
       for (code,entry) in ← pairs name (← get op "responses" name) do
+        if isExtension code then continue
         let specific := code.length == 3 && code.toList.all Char.isDigit &&
           code.toNat?.any (fun k => k >= 100 && k <= 599)
         if !specific && !["1XX","2XX","3XX","4XX","5XX","default"].contains code then
@@ -430,10 +434,13 @@ private def evaluate (a b : String) : M Report := do
     else if !findings.isEmpty then Status.unknown else Status.compatible
   return ⟨status, "OpenAPI JSON contract comparison", old.length, new.length, findings⟩
 
+/-- Report a failure that prevented the comparison, with no operations or findings. -/
+def Report.ofOutcome (o : Outcome) : Report := {status := o.status, message := o.message}
+
 def run (a b : String) : Report :=
   match evaluate a b with
   | .ok r => r
-  | .error e => {status := e.status,message := e.message}
+  | .error e => .ofOutcome e
 
 def Report.toJson (r : Report) : Json := Json.mkObj [
   ("result",.str r.status.name), ("message",.str r.message),

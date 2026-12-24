@@ -8,7 +8,6 @@
   <a href="https://github.com/conao3/lean-leanpact/actions/workflows/ci.yml"><img src="https://github.com/conao3/lean-leanpact/actions/workflows/ci.yml/badge.svg?branch=master" alt="CI"></a>
   <a href="LICENSE"><img src="https://img.shields.io/github/license/conao3/lean-leanpact" alt="License: Apache-2.0"></a>
   <a href="lean-toolchain"><img src="https://img.shields.io/badge/Lean-v4.35.0-blue" alt="Lean v4.35.0"></a>
-  <a href="#what-is-proved"><img src="https://img.shields.io/badge/proofs-no%20sorry%20%C2%B7%20standard%20axioms-brightgreen" alt="No sorry, standard axioms only"></a>
 </p>
 
 <p align="center">
@@ -195,8 +194,9 @@ breaks when migrating a required body that accepts `null` to a plain string.
 
 The [GitHub Action](docs/distribution.md#check-pull-requests) compares two
 workspace files, writes the result to the job summary and can update one
-comment on a same-repository pull request. It needs a published native
-release. Choose a version from [GitHub Releases](https://github.com/conao3/lean-leanpact/releases).
+comment on a same-repository pull request. Its `fail-on` input selects whether
+`unknown` fails the step, and `registry` supplies external schemas. It needs a
+published native release. Choose a version from [GitHub Releases](https://github.com/conao3/lean-leanpact/releases).
 
 ### Output for CI
 
@@ -229,6 +229,15 @@ and `instancePointer` addresses the witness. Both use RFC 6901, where the
 empty string denotes the root. When `precise` is false, these pointers are
 null. Explanations never decide a verdict. For `unknown`, inspect `reasonCode`
 and, when present, the `unsupported.old` and `unsupported.new` lists.
+For `validate`, `unsupported.new` lists the schema and `unsupported.old` the
+instance. A registry over a resource limit is also listed in `unsupported.old`.
+Text output names the document instead: `unsupported in schema:`,
+`unsupported in instance:` or `unsupported in registry:`.
+
+Each command keeps its JSON structure when `result` is `"error"`. `diff` reports
+`change`, `forward` and `reverse`, and `openapi` reports `operationCounts` and
+`findings`. If a failure prevents the comparison, `forward` and `reverse` both
+carry it, the operation counts are zero and `findings` is empty.
 
 | Exit | JSON `result`  | `check OLD NEW` meaning                                                 | `validate SCHEMA INSTANCE` meaning                                      |
 | ---- | -------------- | ----------------------------------------------------------------------- | ----------------------------------------------------------------------- |
@@ -239,7 +248,7 @@ and, when present, the `unsupported.old` and `unsupported.new` lists.
 
 Input errors (exit 3) are kept apart from `unknown` (exit 2), so a CI job can
 fail on broken input while treating `unknown` as a warning or a failure, as it
-prefers.
+prefers. The GitHub Action exposes this choice as `fail-on`.
 
 When `result` is `"unknown"`, `reasonCode` classifies why no proof or
 counterexample was returned:
@@ -334,7 +343,7 @@ point), and string length counts Unicode scalar values.
 ## Use the Lean library
 
 Add the dependency to `lakefile.toml` with Lean 4.35.0, run `lake update`,
-then use `import Leanpact`.
+then import the part you need.
 
 ```toml
 [[require]]
@@ -342,6 +351,32 @@ name = "leanpact"
 git = "https://github.com/conao3/lean-leanpact"
 rev = "v0.2.1"
 ```
+
+| Import | Contents |
+| ------ | -------- |
+| `Leanpact.Core` | Verified model, validator, check, their theorems and schema constructors |
+| `Leanpact` | `Leanpact.Core` and the unverified JSON, OpenAPI and command-line front ends |
+| `Leanpact.Examples` | Kernel-evaluated example theorems |
+
+`Schema.null`, `Schema.bool`, `Schema.int`, `Schema.num`, `Schema.str`,
+`Schema.arr`, `Schema.obj` and `Schema.enum` build common schemas:
+
+```lean
+import Leanpact.Core
+open Leanpact
+
+def ageAtLeast (n : Rat) : Schema :=
+  .obj [("age", .int (min := some n))] (required := ["age"])
+
+#eval check (ageAtLeast 17) (ageAtLeast 18)
+-- Leanpact.Verdict.incompatible (Leanpact.JVal.obj [("age", Leanpact.JVal.num 17)])
+
+example : Compatible (ageAtLeast 18) (ageAtLeast 17) :=
+  check_compatible_sound (by with_unfolding_all rfl)
+```
+
+[`Leanpact/Core.lean`](Leanpact/Core.lean) defines these constructors. Use
+`Schema.mkAtom` for the remaining keywords.
 
 ## What is proved
 
@@ -478,8 +513,9 @@ searched for `sorry`, `admit`, `native_decide`, `bv_decide` and `axiom`.
 The theorems are about the Lean model. The following parts are outside them
 and are tested instead of proved:
 
-* **JSON parsing** uses Lean's `Lean.Json.parse`. Duplicate object keys keep
-  the last value.
+* **JSON parsing** uses Lean's `Lean.Json.parse`. A separate scan rejects
+  duplicate object keys in schemas, instances, registries and OpenAPI
+  documents as invalid input (exit 3).
 * **Schema translation** ([`Leanpact/Json.lean`](Leanpact/Json.lean))
   maps a JSON Schema 2020-12 document (including local `$ref` resolution,
   nested `$id` resource scoping, and conservative ECMA-262 regex parsing) to
@@ -524,7 +560,7 @@ The [integer](scripts/check_integer.py), [minimum](scripts/check_minimal.py)
 and [bidirectional](scripts/check_diff.py) suites cross-check actual CLI
 results against independent validation and minimum-cost calculations.
 [`Tests.lean`](Tests.lean) adds unit parser, semantics, and verdict cases
-(152 cases plus registry/depth checks), including boundary, ECMA-262 regex,
+(157 cases plus registry, depth and constructor checks), including boundary, ECMA-262 regex,
 Unicode `\p{Letter}`, `$id`/`$ref`/`$anchor`/`$dynamicRef`/`$dynamicAnchor`,
 productive vs nonproductive recursion, `unevaluated*` composition,
 `Accepts_jsonEq` key-order invariance, expansion-budget, empty `enum`,

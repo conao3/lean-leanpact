@@ -1,5 +1,6 @@
 import Leanpact.Explain
 import Leanpact.Recursive
+import Leanpact.Yaml
 
 /-!
 # Command-line driver logic
@@ -39,6 +40,10 @@ structure Outcome where
   counterexample : Option Json := none
   unsupportedOld : Array String := #[]
   unsupportedNew : Array String := #[]
+  /-- What `unsupportedOld` and `unsupportedNew` describe in text output. The JSON
+  report always uses the keys `old` and `new`. -/
+  oldLabel : String := "old"
+  newLabel : String := "new"
   message : String
   diagnostic : Option Explain.Detail := none
   minimumCost : Option Nat := none
@@ -46,6 +51,14 @@ structure Outcome where
 
 /-- The maximum JSON nesting depth accepted. -/
 def maxDepth : Nat := 512
+
+/-- Parse JSON text whose nesting depth is already bounded by `maxDepth`. Every
+object must have distinct keys, because `Json.parse` keeps only the last value. -/
+private def parseJson (text : String) : Except String Json := do
+  let j ← (Json.parse text).mapError (s!"invalid JSON: {·}")
+  match Yaml.checkJsonKeys text maxDepth with
+  | .ok () => pure j
+  | .error (.depthLimit e) | .error (.invalid e) => throw s!"invalid JSON: {e}"
 
 /-- Parse an offline URI-to-schema registry JSON object (`{ "https://...": <schema>, ... }`).
 Guards extreme numeric exponents and excessive JSON nesting depth before/after
@@ -57,26 +70,20 @@ def parseRegistry (text : String) : Except String (List (String × Json) × Arra
   else
     match JsonFront.sanitizeExtremeExponents text with
     | some sanitized =>
-      match Json.parse sanitized with
+      match parseJson sanitized with
       | .ok (.obj kvs) =>
-        if let .error e := JsonFront.checkTopLevelJsonKeys sanitized then
-          throw s!"registry: {e}"
         if let .error e := JsonFront.normalizeRegistry kvs.toList then
           throw s!"registry: {e}"
         pure ([], #[s!"registry: # (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
       | .ok _ => throw "registry: expected a JSON object mapping URIs to schemas"
-      | .error e => throw s!"registry: invalid JSON: {e}"
+      | .error e => throw s!"registry: {e}"
     | none =>
-      let j ← match Json.parse text with
-        | .ok j => pure j
-        | .error e => throw s!"registry: invalid JSON: {e}"
+      let j ← (parseJson text).mapError (s!"registry: {·}")
       if JsonFront.jsonDepthExceeded maxDepth j then
         pure ([], #[s!"registry: # (JSON nesting depth exceeds limit {maxDepth})"])
       else
         match j with
         | .obj kvs =>
-          if let .error e := JsonFront.checkTopLevelJsonKeys text then
-            throw s!"registry: {e}"
           match JsonFront.normalizeRegistry kvs.toList with
           | .ok norm => pure (norm, #[])
           | .error e => throw s!"registry: {e}"
@@ -86,7 +93,7 @@ def parseRegistry (text : String) : Except String (List (String × Json) × Arra
 and optional instance-depth specialization. Resource limits (extreme numeric
 exponents and excessive JSON nesting depth) are reported as `unknown` (via the
 unsupported list) rather than malformed-input errors, while syntactically
-invalid JSON or invalid schemas remain errors. -/
+invalid JSON, duplicate object keys or invalid schemas are errors. -/
 def loadSchemaWith (label text : String) (registry : List (String × Json) := [])
     (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
   if JsonFront.rawJsonDepthExceeded maxDepth text then
@@ -96,14 +103,12 @@ def loadSchemaWith (label text : String) (registry : List (String × Json) := []
     -- like `1e-10001`) BEFORE `Json.parse` allocates huge integers.
     match JsonFront.sanitizeExtremeExponents text with
     | some sanitized =>
-      match Json.parse sanitized with
+      match parseJson sanitized with
       | .ok _ =>
         pure (Schema.top, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
-      | .error e => throw s!"{label}: invalid JSON: {e}"
+      | .error e => throw s!"{label}: {e}"
     | none =>
-      let j ← match Json.parse text with
-        | .ok j => pure j
-        | .error e => throw s!"{label}: invalid JSON: {e}"
+      let j ← (parseJson text).mapError (s!"{label}: {·}")
       if JsonFront.jsonDepthExceeded maxDepth j then
         pure (Schema.top, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
       else
@@ -122,14 +127,12 @@ def loadInstance (label text : String) : Except String (JVal × Array String) :=
   else
     match JsonFront.sanitizeExtremeExponents text with
     | some sanitized =>
-      match Json.parse sanitized with
+      match parseJson sanitized with
       | .ok _ =>
         pure (.null, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
-      | .error e => throw s!"{label}: invalid JSON: {e}"
+      | .error e => throw s!"{label}: {e}"
     | none =>
-      let j ← match Json.parse text with
-        | .ok j => pure j
-        | .error e => throw s!"{label}: invalid JSON: {e}"
+      let j ← (parseJson text).mapError (s!"{label}: {·}")
       if JsonFront.jsonDepthExceeded maxDepth j then
         pure (.null, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
       else
@@ -149,14 +152,14 @@ def runValidateWith (registry : List (String × Json)) (schemaText instanceText 
   | .error e => { status := .error, message := e }
   | .ok (v, ui) =>
     if !ui.isEmpty then
-      { status := .unknown, unsupportedOld := ui,
+      { status := .unknown, unsupportedOld := ui, oldLabel := "instance",
         message := "instance uses features outside the supported subset" }
     else
       match loadSchemaWith "schema" schemaText registry (some v.depth) with
       | .error e => { status := .error, message := e }
       | .ok (s, us) =>
         if !us.isEmpty then
-          { status := .unknown, unsupportedNew := us,
+          { status := .unknown, unsupportedNew := us, newLabel := "schema",
             message := "schema uses features outside the supported subset" }
         else if validate s v then
           { status := .compatible, message := "instance is valid under the schema" }
@@ -271,6 +274,11 @@ def runCheckWith (registry : List (String × Json)) (oldText newText : String) :
           { status := .unknown,
             reasonCode := some "inconclusive", message := "neither compatibility nor a counterexample could be established" }
 
+/-- The outcome when the offline registry itself exceeds a resource limit. -/
+def registryLimit (unsupported : Array String) : Outcome :=
+  { status := .unknown, unsupportedOld := unsupported, oldLabel := "registry",
+    message := "registry exceeds resource limits" }
+
 /-- Run the compatibility check on two standalone schema documents (empty registry). -/
 def runCheck (oldText newText : String) : Outcome :=
   runCheckWith [] oldText newText
@@ -301,8 +309,9 @@ def Outcome.toText (o : Outcome) : String :=
   let cex := match o.counterexample with
     | some j => s!"\ncounterexample: {j.compress}"
     | none => ""
-  let uns := (o.unsupportedOld.toList.map (fun p => s!"\nunsupported in old: {p}")) ++
-    (o.unsupportedNew.toList.map (fun p => s!"\nunsupported in new: {p}"))
+  let list (label : String) (items : Array String) :=
+    items.toList.map fun p => s!"\nunsupported in {label}: {p.dropPrefix (label ++ ": ")}"
+  let uns := list o.oldLabel o.unsupportedOld ++ list o.newLabel o.unsupportedNew
   let diag := match o.diagnostic with
     | none => ""
     | some d =>

@@ -237,3 +237,43 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           VERSION: ${{ needs.check.outputs.version }}
         run: gh release create "v$VERSION" dist/* --repo "$GITHUB_REPOSITORY" --verify-tag --title "leanpact v$VERSION" --generate-notes
+
+  action-tag:
+    needs: [check, github-release]
+    permissions: {contents: write}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      SHA: ${{ needs.check.outputs.candidate }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ needs.check.outputs.candidate }}
+      - uses: actions/download-artifact@v8.0.2
+        with: {name: release-assets, path: dist}
+      - name: Commit the released digests and push only the Action tag
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = "$SHA"
+          python3 -I - <<'PY'
+          import json, os, pathlib, re
+          names = [f"leanpact-v{os.environ['VERSION']}-{t}.tar.gz" for t in ('linux-x64', 'macos-arm64', 'windows-x64')]
+          rows = [re.fullmatch(r'([0-9a-f]{64})  (\S+)', line) for line in pathlib.Path('dist/SHA256SUMS').read_text().splitlines()]
+          if not all(rows) or [m[2] for m in rows] != names: raise ValueError('Unexpected SHA256SUMS')
+          pathlib.Path('packaging/npm/checksums.json').write_text(json.dumps({m[2]: m[1] for m in rows}, indent=2) + '\n')
+          PY
+          tag="v$VERSION-action"
+          if git ls-remote --exit-code origin "refs/tags/$tag" > /dev/null; then
+            git fetch --no-tags origin "refs/tags/$tag"
+            test "$(git rev-parse 'FETCH_HEAD^{commit}^')" = "$SHA"
+            git diff --exit-code FETCH_HEAD -- packaging action action.yml
+            echo "$tag is already published"
+            exit 0
+          fi
+          git config user.name 'github-actions[bot]'
+          git config user.email '41898282+github-actions[bot]@users.noreply.github.com'
+          git add -- packaging/npm/checksums.json
+          git commit -m "Pin native digests for v$VERSION"
+          git tag -a "$tag" -m "GitHub Action v$VERSION with embedded native digests"
+          git push origin "refs/tags/$tag"

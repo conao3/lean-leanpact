@@ -3,7 +3,7 @@ const assert=require('node:assert/strict');
 const {spawnSync}=require('node:child_process');
 const fs=require('node:fs');
 const path=require('node:path');
-const {check,render,workspaceFile,prNumber,comment,formatError,errorCode}=require('../action/index.cjs');
+const {check,expectedDigest,verdictPolicy,render,workspaceFile,prNumber,comment,formatError,errorCode}=require('../action/index.cjs');
 const {artifact,parseSums,obtain}=require('./npm/lib/native.cjs');
 (async()=>{
   const [binary,root,tmp,version,file,hash]=process.argv.slice(2);
@@ -41,6 +41,30 @@ const {artifact,parseSums,obtain}=require('./npm/lib/native.cjs');
   assert.ok(!syntheticUnknown.includes('    Unsupported in old: #/old/8'),syntheticUnknown);
   assert.ok(syntheticUnknown.includes('    (2 more in old; see JSON report.)'),syntheticUnknown);
   assert.ok(syntheticUnknown.includes('    Unsupported in new: #/new/1'),syntheticUnknown);
+  // The offline registry resolves external references in check and diff.
+  const registry=path.join(tmp,'registry.json'), remote=path.join(tmp,'remote.json');
+  fs.writeFileSync(registry,JSON.stringify({'https://example.test/int.json':{type:'integer'}}));
+  fs.writeFileSync(remote,JSON.stringify({$ref:'https://example.test/int.json'}));
+  assert.equal(check(binary,'check',remote,remote).obj.result,'unknown');
+  assert.equal(check(binary,'check',remote,remote,registry).obj.result,'compatible');
+  assert.equal(check(binary,'diff',remote,remote,registry).obj.change,'equivalent');
+  fs.writeFileSync(registry,'{"https://example.test/x":1e10001}');
+  for (const mode of ['check','diff']) {
+    const limited=render(check(binary,mode,remote,remote,registry));
+    assert.ok(limited.includes('    Unsupported in registry: # (number exponent'),limited);
+  }
+  for (const [failOn,failing] of [['unknown',['incompatible','unknown','error']],['incompatible',['incompatible','error']],['never',['error']]]) {
+    for (const verdict of ['compatible','incompatible','unknown','error']) {
+      const level=failing.includes(verdict) ? 'error' : verdict==='compatible' ? 'notice' : 'warning';
+      assert.deepEqual(verdictPolicy(verdict,failOn),{failed:level==='error',level},failOn+' '+verdict);
+    }
+  }
+  assert.throws(()=>verdictPolicy('compatible','constructor'),{code:'E_FAIL_ON'});
+  // An explicit digest wins over the embedded one, which applies only to its own version.
+  const embedded={[artifact('1.2.3')]:hash};
+  assert.equal(expectedDigest('1.2.3','pinned',embedded),'pinned');
+  assert.equal(expectedDigest('1.2.3','',embedded),hash);
+  assert.equal(expectedDigest('1.2.4','',embedded),'');
   // Error formatting preserves safe error codes while stripping CR/LF, %, control chars, ::, and bounding length <= 200.
   const ctrl = String.fromCharCode(0, 27);
   const injected=formatError(new Error('Native archive checksum mismatch\r\n%0A::warning title=pwn::injected' + ctrl + '[31m ' + 'x'.repeat(300)));
@@ -56,6 +80,14 @@ const {artifact,parseSums,obtain}=require('./npm/lib/native.cjs');
   });
   assert.equal(badModeRun.status,3);
   assert.ok(badModeRun.stderr.includes('E_MODE: Unsupported mode'),badModeRun.stderr);
+  for (const [env,message] of [
+    [{'INPUT_FAIL-ON':'always'},'E_FAIL_ON: fail-on must be'],
+    [{INPUT_MODE:'openapi',INPUT_REGISTRY:'registry.json'},'E_REGISTRY: registry requires mode'],
+  ]) {
+    const run=spawnSync(process.execPath,[path.join(root,'action/index.cjs')],{env:{...process.env,...env},encoding:'utf8'});
+    assert.equal(run.status,3);
+    assert.ok(run.stderr.includes(message),run.stderr);
+  }
   assert.equal(prNumber({number:2,pull_request:{head:{repo:{full_name:'x/y'}},base:{repo:{full_name:'a/b'}}}},'a/b'),null);
   let calls=[];
   const same={number:2,pull_request:{head:{repo:{full_name:'a/b'}},base:{repo:{full_name:'a/b'}}}};

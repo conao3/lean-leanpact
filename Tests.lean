@@ -1,4 +1,5 @@
 import Leanpact
+import Leanpact.Examples
 
 open Leanpact Leanpact.Cli
 
@@ -557,7 +558,27 @@ def cases : List Case := [
   { name := "pre-parse deep JSON nesting returns unknown without stack overflow",
     old := "{\"const\":1}",
     new := String.ofList (List.replicate 5000 '[') ++ String.ofList (List.replicate 5000 ']'),
-    status := .unknown }
+    status := .unknown },
+  { name := "duplicate key is an error",
+    old := "{\"type\":\"integer\",\"type\":\"string\"}",
+    new := "true",
+    status := .error },
+  { name := "duplicate key with an escaped spelling is an error",
+    old := "true",
+    new := "{\"type\":\"integer\",\"t\\u0079pe\":\"string\"}",
+    status := .error },
+  { name := "duplicate key inside a nested value is an error",
+    old := "{\"const\":[{\"a\":1,\"a\":2}]}",
+    new := "true",
+    status := .error },
+  { name := "duplicate key next to an extreme exponent is an error",
+    old := "{\"minimum\":1e10001,\"minimum\":0}",
+    new := "true",
+    status := .error },
+  { name := "the same key in different objects is accepted",
+    old := "{\"properties\":{\"a\":{\"type\":\"null\"},\"b\":{\"type\":\"null\"}}}",
+    new := "true",
+    status := .compatible }
 ]
 
 def runRegistryChecks : IO Bool := do
@@ -578,13 +599,60 @@ def runRegistryChecks : IO Bool := do
   match parseRegistry "{\"https://example.test/a\":true,\"https://example.test/a\":false}" with
   | .ok _ => ok ← checkFail "duplicate raw registry key should fail"
   | .error _ => pure ()
+  match parseRegistry "{\"https://example.test/a\":{\"type\":\"null\",\"type\":\"string\"}}" with
+  | .ok _ => ok ← checkFail "duplicate key in a registry schema should fail"
+  | .error _ => pure ()
   match parseRegistry "{\"https://example.test/a#frag\":true}" with
   | .ok _ => ok ← checkFail "non-empty fragment registry key should fail"
   | .error _ => pure ()
   let deepInst := String.ofList (List.replicate 5000 '[') ++ String.ofList (List.replicate 5000 ']')
   if (runValidate "true" deepInst).status != .unknown then
     ok ← checkFail "deep instance should return unknown"
+  let nested (n : Nat) := String.ofList (List.replicate n '[') ++ String.ofList (List.replicate n ']')
+  if (runValidate "true" (nested 60)).status != .compatible then
+    ok ← checkFail "nesting within the value limit should be checked"
+  if (runValidate "true" (nested 500)).status != .unknown then
+    ok ← checkFail "nesting above the value limit should be unknown"
+  if (runValidate "true" "{\"a\":1,\"a\":2}").status != .error then
+    ok ← checkFail "duplicate instance key should be an error"
   return ok
+
+/-- The Lean constructors and the JSON schemas they stand for. -/
+def constructors : List (Schema × String) := [
+  (.null, "{\"type\":\"null\"}"),
+  (.bool, "{\"type\":\"boolean\"}"),
+  (.int, "{\"type\":\"integer\"}"),
+  (.int (min := some 17) (max := some 20), "{\"type\":\"integer\",\"minimum\":17,\"maximum\":20}"),
+  (.num (min := some 0) (max := some (1/2)), "{\"type\":\"number\",\"minimum\":0,\"maximum\":0.5}"),
+  (.str (minLength := some 1) (maxLength := some 3), "{\"type\":\"string\",\"minLength\":1,\"maxLength\":3}"),
+  (.arr (items := some .bool) (minItems := some 1) (maxItems := some 2),
+    "{\"type\":\"array\",\"items\":{\"type\":\"boolean\"},\"minItems\":1,\"maxItems\":2}"),
+  (.obj [("age", .int (min := some 17))] (required := ["age"]) (additional := some .bot),
+    "{\"type\":\"object\",\"properties\":{\"age\":{\"type\":\"integer\",\"minimum\":17}},\"required\":[\"age\"],\"additionalProperties\":false}"),
+  (.enum [.str "a", .arr [.num 1]], "{\"enum\":[\"a\",[1]]}")]
+
+def runConstructorChecks : IO Bool := do
+  let mut ok := true
+  for (s, text) in constructors do
+    match loadSchema "schema" text with
+    | .ok (parsed, #[]) =>
+      if compareSchemas s parsed != .equivalent then
+        IO.eprintln s!"FAIL constructor differs from {text}"
+        ok := false
+    | _ =>
+      IO.eprintln s!"FAIL constructor schema did not load: {text}"
+      ok := false
+  return ok
+
+/-- The example in README.md. -/
+def ageAtLeast (n : Rat) : Schema :=
+  .obj [("age", .int (min := some n))] (required := ["age"])
+
+example : check (ageAtLeast 17) (ageAtLeast 18) = .incompatible (.obj [("age", .num 17)]) := by
+  with_unfolding_all rfl
+
+example : Compatible (ageAtLeast 18) (ageAtLeast 17) :=
+  check_compatible_sound (by with_unfolding_all rfl)
 
 def runCase (c : Case) : IO Bool := do
   let o := runCheck c.old c.new
@@ -600,5 +668,6 @@ def main : IO UInt32 := do
   for c in cases do
     unless ← runCase c do failed := failed + 1
   unless ← runRegistryChecks do failed := failed + 1
+  unless ← runConstructorChecks do failed := failed + 1
   IO.println s!"{cases.length - failed}/{cases.length} cases passed"
   pure (if failed = 0 then 0 else 1)

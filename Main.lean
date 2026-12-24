@@ -32,14 +32,20 @@ def usage : String :=
   "  -h, --help        show this help\n" ++
   "  -V, --version     show the version\n"
 
-def emit (asJson : Bool) (o : Outcome) : IO UInt32 := do
+/-- Print an outcome. `toJson` gives the JSON structure of the selected command. -/
+def emit (asJson : Bool) (o : Outcome) (toJson : Outcome → Lean.Json := Outcome.toJson) :
+    IO UInt32 := do
   if asJson then
-    IO.println o.toJson.compress
+    IO.println (toJson o).compress
   else if o.status == .error then
     IO.eprintln o.toText
   else
     IO.println o.toText
   pure o.status.exitCode
+
+def diffJson (o : Outcome) : Lean.Json := (DiffReport.ofOutcome o).toJson
+
+def openApiJson (o : Outcome) : Lean.Json := (Leanpact.OpenApi.Report.ofOutcome o).toJson
 
 def maxInputBytes : Nat := 16 * 1024 * 1024
 
@@ -121,21 +127,17 @@ def loadRegistryFile (path? : Option String) :
     | .ok text => pure (parseRegistry text)
 
 def runCheckFiles (asJson both : Bool) (regPath? : Option String) (oldPath newPath : String) : IO UInt32 := do
+  let stop (o : Outcome) := emit asJson o (if both then diffJson else Outcome.toJson)
   match ← loadRegistryFile regPath? with
-  | .error e => emit asJson { status := .error, message := e }
+  | .error e => stop { status := .error, message := e }
   | .ok (reg, regUnsup) =>
-    if !regUnsup.isEmpty then
-      emit asJson {
-        status := .unknown
-        unsupportedOld := regUnsup
-        message := "registry exceeds resource limits"
-      }
+    if !regUnsup.isEmpty then stop (registryLimit regUnsup)
     else
       match ← readText "old" oldPath with
-      | .error e => emit asJson { status := .error, message := e }
+      | .error e => stop { status := .error, message := e }
       | .ok oldText =>
         match ← readText "new" newPath with
-        | .error e => emit asJson { status := .error, message := e }
+        | .error e => stop { status := .error, message := e }
         | .ok newText =>
           if both then
             let r := runDiffWith reg oldText newText
@@ -150,12 +152,7 @@ def runValidateFiles (asJson : Bool) (regPath? : Option String) (schemaPath inst
   match ← loadRegistryFile regPath? with
   | .error e => emit asJson { status := .error, message := e }
   | .ok (reg, regUnsup) =>
-    if !regUnsup.isEmpty then
-      emit asJson {
-        status := .unknown
-        unsupportedOld := regUnsup
-        message := "registry exceeds resource limits"
-      }
+    if !regUnsup.isEmpty then emit asJson (registryLimit regUnsup)
     else
       match ← readText "schema" schemaPath with
       | .error e => emit asJson { status := .error, message := e }
@@ -169,27 +166,29 @@ def main (args : List String) : IO UInt32 := do
   | ["--help"] | ["-h"] | ["help"] => IO.print usage; pure 0
   | ["--version"] | ["-V"] => IO.println s!"leanpact {version}"; pure 0
   | ("check" :: rest) | ("diff" :: rest) =>
+    let both := args.head? == some "diff"
+    let toJson := if both then diffJson else Outcome.toJson
     let asJsonFallback := (flagsBeforeDashDash rest).contains "--json"
     match parseFlags rest with
-    | .error e => emit asJsonFallback { status := .error, message := e }
+    | .error e => emit asJsonFallback { status := .error, message := e } toJson
     | .ok parsed =>
       if parsed.showHelp then
         IO.print usage
         pure 0
       else
         match parsed.positional with
-        | [oldPath, newPath] => runCheckFiles parsed.asJson (args.head? == some "diff") parsed.registryPath oldPath newPath
-        | _ => emit parsed.asJson { status := .error, message := s!"expected two schema files\n{usage}" }
+        | [oldPath, newPath] => runCheckFiles parsed.asJson both parsed.registryPath oldPath newPath
+        | _ => emit parsed.asJson { status := .error, message := s!"expected two schema files\n{usage}" } toJson
   | "openapi" :: rest =>
     let asJsonFallback := (flagsBeforeDashDash rest).contains "--json"
     match parseFlags rest with
-    | .error e => emit asJsonFallback {status := .error, message := e}
+    | .error e => emit asJsonFallback {status := .error, message := e} openApiJson
     | .ok cfg =>
       if cfg.showHelp then
         IO.print usage
         return 0
       if cfg.registryPath.isSome then
-        return ← emit cfg.asJson {status := .error, message := "--registry is not supported for openapi"}
+        return ← emit cfg.asJson {status := .error, message := "--registry is not supported for openapi"} openApiJson
       match cfg.positional with
       | [oldFile,newFile] =>
         match ← readText "old" oldFile, ← readText "new" newFile with
@@ -199,8 +198,8 @@ def main (args : List String) : IO UInt32 := do
           else if r.status == .error then IO.eprintln r.toText
           else IO.println r.toText
           return r.status.exitCode
-        | .error e, _ | _, .error e => emit cfg.asJson {status := .error, message := e}
-      | _ => emit cfg.asJson {status := .error, message := s!"expected two OpenAPI documents\n{usage}"}
+        | .error e, _ | _, .error e => emit cfg.asJson {status := .error, message := e} openApiJson
+      | _ => emit cfg.asJson {status := .error, message := s!"expected two OpenAPI documents\n{usage}"} openApiJson
   | "validate" :: rest =>
     let asJsonFallback := (flagsBeforeDashDash rest).contains "--json"
     match parseFlags rest with

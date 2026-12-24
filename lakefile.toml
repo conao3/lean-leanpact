@@ -6,7 +6,7 @@ license = "Apache-2.0"
 licenseFiles = ["LICENSE"]
 readmeFile = "README.md"
 homepage = "https://github.com/conao3/lean-leanpact"
-defaultTargets = ["Leanpact", "leanpact"]
+defaultTargets = ["Leanpact", "leanpact", "leanpact_test"]
 testDriver = "leanpact_test"
 
 [[lean_lib]]

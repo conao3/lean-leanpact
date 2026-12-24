@@ -88,7 +88,13 @@ try {
   await expect("incompatible");
   const get = id => evaluate("document.getElementById(" + JSON.stringify(id) + ").textContent");
   const click = id => evaluate("document.getElementById(" + JSON.stringify(id) + ").click()");
+  // Rendered text size in CSS pixels, including the scale of the SVG diagram.
+  const legible = async () => assert.deepEqual(await evaluate(`Array.from(document.querySelectorAll("body *"))
+    .filter(el => el.getClientRects().length && Array.from(el.childNodes).some(n => n.nodeType === 3 && n.data.trim()))
+    .filter(el => parseFloat(getComputedStyle(el).fontSize) * (el.getScreenCTM?.().a ?? 1) < 12)
+    .map(el => el.outerHTML)`), []);
   const choose = value => evaluate("preset.value=" + JSON.stringify(value) + ";preset.dispatchEvent(new Event('change'))");
+  await legible();
   assert.deepEqual(JSON.parse(await get("code")), {nickname:null});
   assert.ok((await get("details")).includes("/properties/nickname/type"));
   assert.ok((await get("reason")).includes("optional"));
@@ -134,7 +140,13 @@ try {
   await evaluate("old.value='{\"const\":9007199254740993123456789}';document.getElementById('new').value='false';old.dispatchEvent(new Event('input'))");
   await click("run"); await expect("incompatible");
   assert.equal(await get("code"),"9007199254740993123456789");
+  for (const width of [900, 770, 640]) {
+    await call("Emulation.setDeviceMetricsOverride",{width,height:900,deviceScaleFactor:1,mobile:false});
+    await legible();
+    assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"), width + " px overflows");
+  }
   await call("Emulation.setDeviceMetricsOverride",{width:375,height:780,deviceScaleFactor:1,mobile:true});
+  await legible();
   assert.ok(await evaluate("document.documentElement.scrollWidth <= window.innerWidth"));
   assert.ok(await evaluate("document.querySelector('#new').getBoundingClientRect().top > document.querySelector('#old').getBoundingClientRect().bottom"));
   assert.ok(await evaluate("!save.hidden"));

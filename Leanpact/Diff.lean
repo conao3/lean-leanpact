@@ -9,6 +9,12 @@ namespace Leanpact.Cli
 structure DiffReport where
   forward : Outcome
   reverse : Outcome
+  /-- The reason when a failure before the comparison applies to both directions. -/
+  message? : Option String := none
+
+/-- Report a failure that prevented both directions from being checked. -/
+def DiffReport.ofOutcome (o : Outcome) : DiffReport :=
+  { forward := o, reverse := o, message? := some o.message }
 
 private def decision : Status → Option Bool
   | .compatible => some true
@@ -38,7 +44,7 @@ private def DiffReport.summary (r : DiffReport) : String × String :=
 
 def DiffReport.toJson (r : DiffReport) : Json :=
   Json.mkObj [("result", .str r.status.name), ("change", .str r.summary.1),
-    ("message", .str r.summary.2), ("forward", r.forward.toJson), ("reverse", r.reverse.toJson)]
+    ("message", .str (r.message?.getD r.summary.2)), ("forward", r.forward.toJson), ("reverse", r.reverse.toJson)]
 
 def DiffReport.toText (r : DiffReport) : String :=
   let detail (label : String) (o : Outcome) :=
@@ -54,6 +60,7 @@ def DiffReport.toText (r : DiffReport) : String :=
 /-- Resolve and validate each direction independently. A finite source can
 specialize recursive references, so blindly swapping intermediate trees is unsafe. -/
 def runDiffWith (registry : List (String × Json)) (oldText newText : String) : DiffReport :=
-  ⟨runCheckWith registry oldText newText, runCheckWith registry newText oldText⟩
+  { forward := runCheckWith registry oldText newText
+    reverse := runCheckWith registry newText oldText }
 
 end Leanpact.Cli

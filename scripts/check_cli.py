@@ -463,6 +463,64 @@ def check_errors(binary):
         if p_dash.returncode != 0 or json.loads(p_dash.stdout)["result"] != "compatible":
             fail(f"-- separator with dash-prefixed files failed: exit={p_dash.returncode} {p_dash.stdout!r} {p_dash.stderr!r}")
 
+        # Text output names the document that uses an unsupported feature.
+        # JSON keeps the keys "old" and "new".
+        reg_limit = td_p / "reg-limit.json"
+        reg_limit.write_text('{"https://example.test/x":{"const":1e10001}}')
+        deep_inst = td_p / "deep-inst.json"
+        deep_inst.write_text("[" * 80 + "]" * 80)
+        for args, side, label in [
+            (("validate", str(arr_items), str(inst1)), "new", "schema"),
+            (("validate", str(const1), str(deep_inst)), "old", "instance"),
+            (("validate", "--registry", str(reg_limit), str(const1), str(inst1)), "old", "registry"),
+            (("check", "--registry", str(reg_limit), str(const1), str(const1)), "old", "registry"),
+            (("diff", "--registry", str(reg_limit), str(const1), str(const1)), "old", "registry"),
+            (("check", str(arr_items), str(const1)), "old", "old"),
+            (("check", str(const1), str(arr_items)), "new", "new"),
+        ]:
+            code, stdout, _ = run(binary, *args)
+            labels = [line.split(":")[0] for line in stdout.splitlines()[1:]]
+            if code != 2 or labels != [f"unsupported in {label}"] or "registry: registry" in stdout:
+                fail(f"unsupported label {label}: exit={code} {stdout!r}")
+            code, stdout, _ = run(binary, args[0], "--json", *args[1:])
+            out = json.loads(stdout)
+            out = out.get("forward", out)
+            other = {"old": "new", "new": "old"}[side]
+            if code != 2 or not out["unsupported"][side] or out["unsupported"][other]:
+                fail(f"unsupported JSON keys for {label}: exit={code} {stdout!r}")
+
+        # Every JSON report has the complete structure of its command, also on failure.
+        missing = str(td_p / "missing.json")
+        for args in [("--bad",), (ex,), (missing, ex), (ex, missing), ("--registry", missing, ex, ex)]:
+            code, stdout, _ = run(binary, "diff", "--json", *args)
+            out = json.loads(stdout)
+            if (code != 3 or out["result"] != "error" or out["change"] != "error" or out["message"] == ""
+                    or any(out[k] != {"result": "error", "message": out["message"]} for k in ("forward", "reverse"))):
+                fail(f"diff --json failure structure for {args}: exit={code} {stdout!r}")
+            code, stdout, _ = run(binary, "openapi", "--json", *args)
+            out = json.loads(stdout)
+            if (code != 3 or out["result"] != "error" or out["message"] == ""
+                    or out["operationCounts"] != {"old": 0, "new": 0} or out["findings"] != []):
+                fail(f"openapi --json failure structure for {args}: exit={code} {stdout!r}")
+        code, stdout, _ = run(binary, "diff", "--json", "--registry", str(reg_limit), ex, ex)
+        out = json.loads(stdout)
+        if (code != 2 or out["change"] != "unknown" or out["message"] != "registry exceeds resource limits"
+                or out["forward"] != out["reverse"] or out["forward"]["reasonCode"] != "resource-limit"):
+            fail(f"diff --json registry limit structure: exit={code} {stdout!r}")
+
+        # Duplicate object keys are invalid input in every document
+        dup = td_p / "dup.json"
+        dup.write_text('{"properties":{"a":{"type":"integer","t\\u0079pe":"string"}}}')
+        dup_reg = td_p / "dup-reg.json"
+        dup_reg.write_text('{"https://example.test/x":{"type":"integer","type":"string"}}')
+        for args in [
+            ("check", dup, const1), ("check", const1, dup), ("diff", dup, const1),
+            ("validate", dup, inst1), ("validate", const1, dup), ("check", "--registry", dup_reg, const1, const1),
+        ]:
+            code, stdout, _ = run(binary, args[0], "--json", *map(str, args[1:]))
+            if code != 3 or "duplicate JSON key 'type'" not in stdout:
+                fail(f"duplicate key in {args}: exit={code} {stdout!r}")
+
         # Unsupported Unicode category (\p{Number}) stays unknown
         unum = td_p / "unum.json"
         unum.write_text(json.dumps({"type": "string", "pattern": "^\\p{Number}+$"}))

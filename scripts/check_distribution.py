@@ -13,6 +13,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import textwrap
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.dont_write_bytecode = True
@@ -51,6 +52,45 @@ def check_workflows():
     rel_yml = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
     assert 'VERSION_FILES: ' + ' '.join(release.VERSION_FILES) in rel_yml
     assert 'macos-latest' not in rel_yml and 'npm@latest' not in rel_yml
+
+def check_action_tag(t, ver):
+    """Run the release step that publishes the Action tag against a local remote."""
+    rel_yml = (ROOT / '.github/workflows/release.yml').read_text(encoding='utf-8')
+    step = rel_yml.split('- name: Commit the released digests and push only the Action tag\n        run: |\n')[1]
+    script = textwrap.dedent(re.match(r'(?: {10}.*\n|\n)+', step).group())
+    remote, work = t / 'remote.git', t / 'action-tag'
+    env = dict(os.environ, HOME=str(t), GIT_CONFIG_NOSYSTEM='1', GIT_CONFIG_GLOBAL=os.devnull, VERSION=ver)
+    def git(*args, cwd=work):
+        return subprocess.check_output(['git', *args], cwd=cwd, env=env, text=True, stderr=subprocess.DEVNULL).strip()
+    git('init', '--bare', '-b', 'master', str(remote), cwd=t)
+    git('init', '-b', 'master', str(work), cwd=t)
+    for name in ('packaging', 'action'):
+        shutil.copytree(ROOT / name, work / name)
+    shutil.copy(ROOT / 'action.yml', work)
+    git('add', '.')
+    git('-c', 'user.name=t', '-c', 'user.email=t@example.test', 'commit', '-m', 'release')
+    git('remote', 'add', 'origin', str(remote))
+    git('push', 'origin', 'master')
+    env['SHA'] = git('rev-parse', 'HEAD')
+    sums = {release.name(ver, target): c * 64 for target, c in zip(release.TARGETS, 'abc')}
+    (work / 'dist').mkdir()
+    def run(rows):
+        git('checkout', '-f', '--detach', env['SHA'])
+        (work / 'dist/SHA256SUMS').write_text(''.join(h + '  ' + n + '\n' for n, h in rows.items()))
+        return subprocess.run(['bash', '-c', script], cwd=work, env=env, capture_output=True, text=True)
+    assert run({'other.tar.gz': 'a' * 64}).returncode != 0 and not git('tag', cwd=remote)
+    first = run(sums)
+    assert first.returncode == 0, (first.stdout, first.stderr)
+    tag = f'v{ver}-action'
+    assert git('tag', cwd=remote) == tag and git('rev-parse', 'master', cwd=remote) == env['SHA']
+    assert git('rev-parse', tag + '^{commit}^', cwd=remote) == env['SHA']
+    assert git('diff', '--name-only', 'master', tag, cwd=remote) == 'packaging/npm/checksums.json'
+    assert json.loads(git('show', tag + ':packaging/npm/checksums.json', cwd=remote)) == sums
+    published = git('rev-parse', tag, cwd=remote)
+    git('tag', '-d', tag)
+    assert run(sums).returncode == 0 and git('rev-parse', tag, cwd=remote) == published
+    assert run({n: 'd' * 64 for n in sums}).returncode != 0 and git('rev-parse', tag, cwd=remote) == published
+    print('OK: Action tag embeds the released digests, leaves master unchanged and can be rerun', flush=True)
 
 def main(binary):
     binary = Path(binary).resolve(strict=True)
@@ -177,6 +217,21 @@ def main(binary):
         assert a.returncode==1 and '::error title=leanpact::' in a.stdout, (a.stdout, a.stderr)
         assert (t/'output').read_text().strip()=='result=incompatible'
         assert '"counterexample"' in (t/'summary').read_text() and '"age":17' in (t/'summary').read_text()
+        # An unknown verdict passes with a warning when the step only fails on incompatible.
+        unsupported = dict(action_env, INPUT_OLD='examples/unsupported-regex.json')
+        for fail_on, code, level in [('', 2, 'error'), ('incompatible', 0, 'warning')]:
+            a = subprocess.run(['node', '--require', bootstrap, ROOT / 'action/index.cjs'],
+                               env=dict(unsupported, **{'INPUT_FAIL-ON': fail_on}), capture_output=True, text=True)
+            assert a.returncode == code and f'::{level} title=leanpact::Comparison is unknown.' in a.stdout, (a.stdout, a.stderr)
+        # A tagged Action commit verifies the download without fetching SHA256SUMS.
+        tagged = t / 'tagged'
+        for name in ('packaging', 'action'):
+            shutil.copytree(ROOT / name, tagged / name)
+        (tagged / 'packaging/npm/checksums.json').write_text(json.dumps({archive.name: digest}))
+        a = subprocess.run(['node', '--require', bootstrap, tagged / 'action/index.cjs'],
+                           env=dict(action_env, INPUT_SHA256=''), capture_output=True, text=True)
+        assert a.returncode == 1 and 'Comparison is incompatible.' in a.stdout, (a.stdout, a.stderr)
+        check_action_tag(t, ver)
         print('OK: release archive, npm pack + offline install, checked download, cache, real witness and action entrypoint')
         # Exercise manifest and formula assembly with clearly synthetic foreign-target fixtures.
         for platform_target in release.TARGETS:

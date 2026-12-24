@@ -10,19 +10,31 @@ versioned native archive for the runner platform (`linux-x64`, `macos-arm64`, or
 `windows-x64`) from this repository's GitHub Releases and verifies its SHA-256
 before execution.
 
-- **Default verification (`sha256` omitted)**: source checkouts keep
-  `packaging/npm/checksums.json` empty (`{}`) so release tags remain pure source
-  commits. When `sha256` is not specified, the Action downloads `SHA256SUMS`
-  from the same GitHub Release `vX.Y.Z` as the archive. This detects transport
-  corruption, while both the archive and its digest share the GitHub Release as
-  their root of trust (unlike the published `@conao3/leanpact` npm tarball,
-  which embeds `checksums.json` at publish time).
-- **Independent binary pinning (`sha256` set)**: to decouple the binary digest
-  from GitHub Release assets, fetch `SHA256SUMS` out of band from release
+- **Embedded digests (`vX.Y.Z-action` commit)**: each release tags a child
+  commit of `vX.Y.Z` that differs only in `packaging/npm/checksums.json`, which
+  holds the SHA-256 of all three archives. Pinning the full SHA of this commit
+  fixes both the Action code and the native binaries, and replacing a release
+  asset afterwards fails verification. Resolve the commit with:
+
+  ```sh
+  git ls-remote https://github.com/conao3/lean-leanpact 'refs/tags/vX.Y.Z-action^{}'
+  ```
+
+  If the command prints nothing, that release has no Action tag. Pin a reviewed
+  commit and set `version` and `sha256` instead. With an Action tag, omit
+  `version` or set it to the same `X.Y.Z`, because the embedded digests do not
+  cover other versions.
+- **Independent binary pinning (`sha256` set)**: an explicit digest takes
+  precedence over the embedded one. Fetch `SHA256SUMS` out of band from release
   `vX.Y.Z`, audit or verify the target archive
   (`leanpact-vX.Y.Z-linux-x64.tar.gz`, `leanpact-vX.Y.Z-macos-arm64.tar.gz`, or
   `leanpact-vX.Y.Z-windows-x64.tar.gz`), and pass its 64-character lowercase hex
   digest via `sha256` (each runner OS/CPU target uses its own digest).
+- **Release checksums (neither available)**: `master` and `vX.Y.Z` tags keep
+  `checksums.json` empty (`{}`). From such a commit, the Action downloads
+  `SHA256SUMS` from the same GitHub Release as the archive. This detects
+  transport corruption, while the archive and its digest share the GitHub
+  Release as their root of trust.
 
 Use GitHub-hosted runners for comparisons of untrusted PRs.
 
@@ -53,9 +65,8 @@ jobs:
           git show "$HEAD:contracts/api.yaml" > "$new"
           echo "OLD_FILE=$(basename "$old")" >> "$GITHUB_ENV"
           echo "NEW_FILE=$(basename "$new")" >> "$GITHUB_ENV"
-      - uses: conao3/lean-leanpact@REVIEWED_FULL_COMMIT_SHA
+      - uses: conao3/lean-leanpact@FULL_COMMIT_SHA # vX.Y.Z-action
         with:
-          version: 'X.Y.Z'
           mode: openapi
           old: ${{ env.OLD_FILE }}
           new: ${{ env.NEW_FILE }}
@@ -65,9 +76,25 @@ Use `mode: check` for backward compatibility of two JSON Schemas or
 `mode: diff` to require equivalence in both directions. In diff mode a
 widening also fails the gate. Use `mode: openapi` for 3.0 and 3.1 documents. Inputs are document paths relative to
 the workspace, not commands. The Action refuses external paths and limits file
-size, processing time, and captured output. Exit codes are unchanged:
-0 compatible, 1 incompatible, 2 unknown, 3 error. All nonzero results fail the
-step. The allowlisted result is a step output; the summary leads with a reason and pointers or the affected API operations,
+size, processing time, and captured output. A failed step keeps the checker's
+exit code: 1 incompatible, 2 unknown, 3 error.
+
+`fail-on` selects the verdicts that fail the step:
+
+| `fail-on` | incompatible | unknown | error |
+| --- | --- | --- | --- |
+| `unknown` (default) | fails | fails | fails |
+| `incompatible` | fails | warning | fails |
+| `never` | warning | warning | fails |
+
+Invalid input and execution errors, such as a checksum mismatch, always fail.
+With `never`, read the `result` output to decide in a later step.
+
+Set `registry` to a workspace-relative JSON file that maps external URIs to
+schemas, as `--registry` does in the CLI. It applies to `check` and `diff`.
+`mode: openapi` rejects it.
+
+The allowlisted result is a step output; the summary leads with a reason and pointers or the affected API operations,
 followed by the checker's JSON including witnesses. Native JSON is retained verbatim (including large
 integers). No source-controlled Markdown is placed outside an indented code
 block in comments/summaries.
@@ -140,7 +167,12 @@ publishes checksummed assets and generated notes. Once the native downloads
 exist, the npm job uses OIDC Trusted Publishing to publish the
 packed artifact with provenance and disabled lifecycle scripts. On rerun it
 skips a version already present in the npm registry.
-Only the tag/GitHub release jobs have contents write; only npm publish has
+
+After the GitHub Release exists, the `action-tag` job also commits the digests
+from `SHA256SUMS` on top of the release commit and pushes only the annotated tag
+`vX.Y.Z-action`. It does not push `master` or run project code. A rerun succeeds
+if the tag already holds the same digests and fails if they differ.
+Only the tag, GitHub release and Action tag jobs have contents write; only npm publish has
 id-token write. No workflow runs on tag pushes. Do not manufacture or publish
 release assets from a local integration test. If publishing partially succeeds,
 investigate before rerunning failed jobs; never replace an already published

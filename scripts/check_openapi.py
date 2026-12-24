@@ -300,6 +300,53 @@ def check_yaml():
     check("\n".join(deep_yaml_lines) + "\n", empty_json, "unknown")
 
 
+def with_extensions(node):
+    """Add an x- field to every object where OpenAPI permits specification extensions."""
+    names = ("properties", "schemas", "parameters", "requestBodies", "responses", "content")
+    def visit(value, parent):
+        if isinstance(value, list):
+            return [visit(v, None) for v in value]
+        if not isinstance(value, dict):
+            return value
+        out = {k: visit(v, k) for k, v in value.items()}
+        # Keys of these maps are names, except for the Responses Object of an operation.
+        if parent not in names or (parent == "responses" and any(k[0].isdigit() for k in value)):
+            out["x-vendor"] = {"note": [1, None]}
+        return out
+    return visit(node, None)
+
+
+def check_extensions():
+    pos, zero = ({"type": "integer", "minimum": x} for x in (1, 0))
+    for version in ("3.0.3", "3.1.0"):
+        def contract(value):
+            d = doc({"type": "object", "properties": {"n": value, "r": {"$ref": "#/components/schemas/N"}}}, value)
+            d["openapi"] = version
+            d["components"] = {"schemas": {"N": value}}
+            d["paths"]["/pets"]["parameters"] = [
+                {"in": "query", "name": "q", "required": True, "schema": value}]
+            return d
+        plain, extended = contract(zero), with_extensions(contract(zero))
+        assert "x-vendor" in extended["paths"] and "x-vendor" in extended["paths"]["/pets"]["post"]["responses"]
+        check(plain, extended, "compatible", counts=(1, 1))
+        check(extended, plain, "compatible", counts=(1, 1))
+        check(extended, with_extensions(contract(pos)), "incompatible")
+        # A property or a component may itself be named x-something.
+        named = contract(zero)
+        named["components"]["schemas"]["x-n"] = pos
+        named["paths"]["/pets"]["post"]["requestBody"]["content"]["application/json"]["schema"] = {
+            "type": "object", "properties": {"x-n": {"$ref": "#/components/schemas/x-n"}}}
+        loose = copy.deepcopy(named)
+        loose["components"]["schemas"]["x-n"] = zero
+        check(loose, named, "incompatible", ("request", {"x-n": 0}))
+        only_extensions = contract(zero)
+        only_extensions["paths"]["/pets"]["post"]["responses"] = {"x-vendor": 1}
+        check(only_extensions, plain, "error")
+        unknown_field = contract(zero)
+        unknown_field["paths"]["/pets"]["post"]["y-vendor"] = 1
+        check(unknown_field, plain, "unknown")
+
+
 def main():
     pos, zero = ({"type": "integer", "minimum": x} for x in (1, 0))
     check(doc(pos, zero), doc(zero, pos), "compatible", counts=(1, 1))
@@ -375,6 +422,7 @@ def main():
     check_legacy()
     check_selectors()
     check_yaml()
+    check_extensions()
     print(f"OpenAPI contract tests: {COUNT} passed")
 
 

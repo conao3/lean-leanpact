@@ -2,11 +2,14 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const {spawnSync} = require('node:child_process');
-const {obtain} = require('../packaging/npm/lib/native.cjs');
+const {artifact, obtain} = require('../packaging/npm/lib/native.cjs');
+const embeddedSums = require('../packaging/npm/checksums.json');
 const {version: defaultVersion} = require('../packaging/npm/package.json');
 const marker='<!-- leanpact:compatibility:v1 -->';
 const modes=['check','diff','openapi'];
 const statuses=['compatible','incompatible','unknown','error'];
+// Verdicts that leave the step green. An error always fails it.
+const tolerated={unknown:['compatible'],incompatible:['compatible','unknown'],never:['compatible','unknown','incompatible']};
 function fail(code, message) {
   const err = new Error(message);
   err.code = code;
@@ -48,10 +51,20 @@ function workspaceFile(workspace, value) {
   if (!st.isFile() || st.size>16*1024*1024) throw fail('E_PATH', 'Expected a regular document of at most 16 MiB');
   return file;
 }
-function check(binary, mode, oldFile, newFile) {
+// An explicit pin wins over the digest embedded in this commit. Without either,
+// obtain() reads SHA256SUMS from the release.
+function expectedDigest(version, pinned, sums=embeddedSums) {
+  return pinned || sums[artifact(version)] || '';
+}
+function verdictPolicy(result, failOn) {
+  if (!Object.hasOwn(tolerated, failOn)) throw fail('E_FAIL_ON', 'fail-on must be incompatible, unknown or never');
+  if (!tolerated[failOn].includes(result)) return {failed:true,level:'error'};
+  return {failed:false,level:result==='compatible' ? 'notice' : 'warning'};
+}
+function check(binary, mode, oldFile, newFile, registry) {
   if (!modes.includes(mode)) throw fail('E_MODE', 'mode must be check, diff or openapi');
   const env=Object.fromEntries(['SystemRoot','WINDIR','LANG','LC_ALL','TMPDIR','TEMP','TMP'].filter(k=>process.env[k]).map(k=>[k,process.env[k]]));
-  const r=spawnSync(binary,[mode,'--json',oldFile,newFile],{encoding:'utf8',timeout:90000,maxBuffer:2*1024*1024,env,shell:false});
+  const r=spawnSync(binary,[mode,'--json',...(registry?['--registry',registry]:[]),oldFile,newFile],{encoding:'utf8',timeout:90000,maxBuffer:2*1024*1024,env,shell:false});
   if (r.error || r.signal) throw fail('E_CHECKER', 'Native checker failed or exceeded its resource limit');
   const obj=JSON.parse(r.stdout);
   if (!statuses.includes(obj.result) || obj.result!==statuses[r.status]) throw fail('E_CHECKER', 'Unexpected checker output or exit code');
@@ -60,7 +73,8 @@ function check(binary, mode, oldFile, newFile) {
 function appendUnsupportedList(lines, side, items) {
   if (!Array.isArray(items) || !items.length) return;
   for (const item of items.slice(0, 8)) {
-    lines.push('Unsupported in ' + side + ': ' + item);
+    const registry = /^registry: (.*)$/s.exec(item);
+    lines.push('Unsupported in ' + (registry ? 'registry: ' + registry[1] : side + ': ' + item));
   }
   if (items.length > 8) {
     lines.push('(' + (items.length - 8) + ' more in ' + side + '; see JSON report.)');
@@ -146,20 +160,26 @@ async function main() {
   const input=k=>process.env['INPUT_'+k.toUpperCase()] || '';
   const mode=input('mode')||'check';
   if (!modes.includes(mode)) throw fail('E_MODE', 'Unsupported mode');
+  const failOn=input('fail-on')||'unknown';
+  verdictPolicy('compatible',failOn);
+  if (input('registry') && mode==='openapi') throw fail('E_REGISTRY', 'registry requires mode check or diff');
   const oldFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('old')), newFile=workspaceFile(process.env.GITHUB_WORKSPACE,input('new'));
-  const {dir,binary}=await obtain(input('version')||defaultVersion,{sha:input('sha256'),remoteSums:true,tmp:process.env.RUNNER_TEMP});
+  const registry=input('registry') ? workspaceFile(process.env.GITHUB_WORKSPACE,input('registry')) : undefined;
+  const version=input('version')||defaultVersion;
+  const {dir,binary}=await obtain(version,{sha:expectedDigest(version,input('sha256')),remoteSums:true,tmp:process.env.RUNNER_TEMP});
   let result;
-  try {result=check(binary,mode,oldFile,newFile);} finally {fs.rmSync(dir,{recursive:true,force:true});}
+  try {result=check(binary,mode,oldFile,newFile,registry);} finally {fs.rmSync(dir,{recursive:true,force:true});}
   const body=render(result);
   if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY,body);
   if (process.env.GITHUB_OUTPUT) fs.appendFileSync(process.env.GITHUB_OUTPUT,'result='+result.obj.result+'\n');
   // Only constant, allowlisted text enters runner workflow commands.
-  console.log((result.code?'::error':'::notice')+' title=leanpact::Comparison is '+result.obj.result+'. See the job summary for details.');
+  const policy=verdictPolicy(result.obj.result,failOn);
+  console.log('::'+policy.level+' title=leanpact::Comparison is '+result.obj.result+'. See the job summary for details.');
   if (input('comment')==='true' && process.env.GITHUB_EVENT_NAME==='pull_request' && input('token')) {
     try {await comment(JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH,'utf8')),process.env.GITHUB_REPOSITORY,input('token'),body);}
     catch {console.log('Optional PR comment was not written; see the job summary.');}
   }
-  process.exitCode=result.code;
+  process.exitCode=policy.failed ? result.code : 0;
 }
 if (require.main===module) main().catch(err=>{console.error(formatError(err));process.exitCode=3;});
-module.exports={check,render,workspaceFile,prNumber,comment,formatError,errorCode};
+module.exports={check,expectedDigest,verdictPolicy,render,workspaceFile,prNumber,comment,formatError,errorCode};

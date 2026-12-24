@@ -61,7 +61,7 @@ inductive JsonKeyError where
 
 /-- Reject duplicate keys (including differently escaped spellings) before the
 standard JSON decoder collapses a map. The decoder still checks all syntax. -/
-def checkJsonKeys (s : String) : Except JsonKeyError Unit := do
+def checkJsonKeys (s : String) (maxDepth : Nat := 128) : Except JsonKeyError Unit := do
   let mut stack : List (Std.HashSet String) := []
   let mut depth := 0
   let mut quoted := false
@@ -88,7 +88,7 @@ def checkJsonKeys (s : String) : Except JsonKeyError Unit := do
         if let _ :: tl := stack then stack := tl
       if c == '{' || c == '[' then
         depth := depth + 1
-        if depth > 128 then throw (.depthLimit "document nesting exceeds 128 levels")
+        if depth > maxDepth then throw (.depthLimit s!"document nesting exceeds {maxDepth} levels")
       else if c == '}' || c == ']' then depth := depth - 1
       last := none
   return ()

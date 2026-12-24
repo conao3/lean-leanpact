@@ -22,7 +22,7 @@ const directions = {
     "Change a schema. Find out whether every old value still fits the new contract."],
   diff: ["JSON SCHEMA / EQUIVALENCE", "Compare both ways", "Directions: old ⊆ new and new ⊆ old",
     "Do two schemas describe the same values? Check what each side gained or lost."],
-  openapi: ["OPENAPI / HTTP CONTRACTS", "API bench", "Requests: old ⊆ new · Responses: new ⊆ old",
+  openapi: ["OPENAPI / HTTP CONTRACTS", "API bench", "Requests: old ⊆ new, responses: new ⊆ old",
     "Compare OpenAPI 3.0 and 3.1 documents in JSON or YAML. Keep existing clients working."]
 };
 const sets = {
@@ -164,14 +164,14 @@ function detailsForMode(data,raw) {
   }
   if (data.operationCounts && data.result !== "error") {
     const {old, new:after} = data.operationCounts;
-    if (old || after) $("message").textContent += " · " + old + " old / " + after + " new operations";
+    if (old || after) $("message").textContent += " (" + old + " old / " + after + " new operations)";
     const records = elements(member(raw,"findings"));
-    data.findings.forEach((f,i) => showFinding(f.operation + " · " + f.direction,f,records[i],
+    data.findings.forEach((f,i) => showFinding(f.operation + " (" + f.direction + ")",f,records[i],
       f.direction === "request" ? "REJECTED OLD REQUEST" : "UNEXPECTED NEW RESPONSE"));
   }
   if (data.minimality?.proven) {
     $("minimum").hidden = false;
-    $("minimum").textContent = "Proved minimum · witnessCost " + data.minimality.cost;
+    $("minimum").textContent = "Proved minimum: witnessCost " + data.minimality.cost;
   }
   reportText = raw; $("save").hidden = false;
 }
@@ -257,7 +257,7 @@ function render(data, raw) {
   if (Object.hasOwn(data, "counterexample")) showWitness(member(raw, "counterexample"));
   if (data.unsupported) {
     const rows = ["old","new"].flatMap(side =>
-      (data.unsupported[side] || []).map(value => side.toUpperCase() + " · " + value));
+      (data.unsupported[side] || []).map(value => side.toUpperCase() + ": " + value));
     if (rows.length) { $("unsupported").textContent = rows.join("\n"); $("unsupported").hidden = false; }
   }
 }
