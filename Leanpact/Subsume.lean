@@ -949,9 +949,17 @@ def finiteEnumSubsumes (a b : Schema) : Bool :=
   | some vs => vs.all (fun v => !validate a v || validate b v)
   | none => false
 
+/-- Matching inner schemas give identical annotations, even under disjunction.
+Only the constraints on the remaining values need to be compared. -/
+def unevaluatedSub : Schema → Schema → Bool
+  | .unevalProps a u, .unevalProps b v
+  | .unevalItems a u, .unevalItems b v =>
+    a.structuralEq b && subsumesF (u.nodeCount + v.nodeCount + 32) u v
+  | _, _ => false
+
 /-- Top-level recursive subsumption check. -/
 def subsumes (a b : Schema) : Bool :=
-  a.structuralEq b || finiteEnumSubsumes a b ||
+  a.structuralEq b || finiteEnumSubsumes a b || unevaluatedSub a b ||
   if integerFragment a b then integerSubsumes a b else
   subsumesF (a.nodeCount + b.nodeCount + 32) (stripUneval a) b
 
@@ -2787,14 +2795,35 @@ theorem finiteEnumSubsumes_sound {a b : Schema} (h : finiteEnumSubsumes a b = tr
     · rw [hvalA] at hna; cases hna
     · exact (Accepts_jsonEq (jsonEq_symm hve)).1 ((validate_iff b e).1 hvb)
 
+theorem unevaluatedSub_sound {a b : Schema} (h : unevaluatedSub a b = true) :
+    Compatible a b := by
+  unfold unevaluatedSub at h
+  split at h
+  · rename_i inner u other v
+    obtain ⟨heq, hsub⟩ := Bool.and_eq_true_iff.mp h
+    cases structuralEq_eq heq
+    intro x hx
+    rw [Accepts] at hx ⊢
+    exact ⟨hx.1, fun xs e k y mem hn =>
+      (subsumesF_sound_all _).2.2 u v hsub y (hx.2 xs e k y mem hn)⟩
+  · rename_i inner u other v
+    obtain ⟨heq, hsub⟩ := Bool.and_eq_true_iff.mp h
+    cases structuralEq_eq heq
+    intro x hx
+    rw [Accepts] at hx ⊢
+    exact ⟨hx.1, fun xs e i y mem hn =>
+      (subsumesF_sound_all _).2.2 u v hsub y (hx.2 xs e i y mem hn)⟩
+  · contradiction
+
 /-- Soundness of `subsumes`: if `subsumes a b = true`, every value accepted by `a`
 is accepted by `b`. -/
 theorem subsumes_sound {a b : Schema} (h : subsumes a b = true) : Compatible a b := by
   unfold subsumes at h
   simp only [Bool.or_eq_true] at h
-  rcases h with (heq | hp) | hs
+  rcases h with ((heq | hp) | hu) | hs
   · exact structuralEq_sound heq
   · exact finiteEnumSubsumes_sound hp
+  · exact unevaluatedSub_sound hu
   · split at hs
     · exact integerSubsumes_sound hs
     intro v ha

@@ -149,3 +149,8 @@
 'Leanpact.jsonEqObjHas_trans' depends on axioms: [propext, Quot.sound]
 'Leanpact.jsonEqObjHas_lift' depends on axioms: [propext, Quot.sound]
 'Leanpact.jsonEqObjSub_trans' depends on axioms: [propext, Quot.sound]
+'Leanpact.structuralEq_eq' depends on axioms: [propext]
+'Leanpact.unevaluatedSub_sound' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Leanpact.Dialect.lower_iff' depends on axioms: [propext, Classical.choice, Quot.sound]
+'Leanpact.Dialect.recursiveTarget_step' depends on axioms: [propext]
+'Leanpact.Dialect.withReferences_iff' depends on axioms: [propext, Classical.choice, Quot.sound]

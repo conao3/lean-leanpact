@@ -26,6 +26,11 @@ const example = (name) => readFileSync(`examples/${name}`, "utf8");
 for (const pair of JSON.parse(example("cases.json"))) {
   requests.push(JSON.stringify([example(pair.old), example(pair.new)]));
 }
+for (const { schema, valid, invalid } of JSON.parse(readFileSync("tests/dialects.json", "utf8"))) {
+  for (const value of [...valid, ...invalid]) {
+    requests.push(JSON.stringify([JSON.stringify({ const: value }), JSON.stringify(schema)]));
+  }
+}
 requests.push("not json", "[]");
 const expected = JSON.parse(
   execFileSync("lake", ["env", "lean", "--run", "site/engine/Bridge.lean", ...requests], { encoding: "utf8", maxBuffer: 1 << 26 }),

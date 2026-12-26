@@ -154,3 +154,9 @@ import Leanpact.Examples
 #print axioms Leanpact.jsonEqObjHas_trans
 #print axioms Leanpact.jsonEqObjHas_lift
 #print axioms Leanpact.jsonEqObjSub_trans
+
+#print axioms Leanpact.structuralEq_eq
+#print axioms Leanpact.unevaluatedSub_sound
+#print axioms Leanpact.Dialect.lower_iff
+#print axioms Leanpact.Dialect.recursiveTarget_step
+#print axioms Leanpact.Dialect.withReferences_iff

@@ -683,11 +683,33 @@ def isEcmaSyntaxEscape (c : Char) : Bool :=
   c == '?' || c == '(' || c == ')' || c == '[' || c == ']' || c == '{' ||
   c == '}' || c == '|' || c == '/'
 
+private def readHex : Nat → List Char → Nat → Option (Nat × List Char)
+  | 0, cs, n => some (n, cs)
+  | _ + 1, [], _ => none
+  | k + 1, c :: cs, n => do
+    let d ←
+      if '0' ≤ c && c ≤ '9' then some (c.toNat - 48)
+      else if 'a' ≤ c && c ≤ 'f' then some (c.toNat - 87)
+      else if 'A' ≤ c && c ≤ 'F' then some (c.toNat - 55)
+      else none
+    readHex k cs (16 * n + d)
+
+/-- Fixed-width ECMA escapes denote one scalar, including paired UTF-16 escapes. -/
+private def hexEscape (kind : Char) (cs : List Char) : Option (Char × List Char) := do
+  let (n, rest) ← readHex (if kind == 'x' then 2 else 4) cs 0
+  if 0xd800 ≤ n && n ≤ 0xdbff then
+    let '\\' :: 'u' :: tail := rest | none
+    let (low, after) ← readHex 4 tail 0
+    guard (0xdc00 ≤ low && low ≤ 0xdfff)
+    return (Char.ofNat (0x10000 + (n - 0xd800) * 1024 + (low - 0xdc00)), after)
+  guard (n < 0xdc00 || n > 0xdfff)
+  return (Char.ofNat n, rest)
+
 /-- Parse an ECMA-262 regex string into our verified `Regex` AST (with unanchored
 search semantics: wraps unanchored branches in `.*` = `star anyAll`).
 Returns `none` for any syntax or feature outside the verified regular subset
 (backreferences, lookaround, `\b`/`\B` outside classes, mid-pattern anchors,
-`\p{...}`, `\c`, `\x`, `\u`, unknown letter/digit escapes, large or deeply
+`\p{...}`, `\c`, unknown letter/digit escapes, large or deeply
 nested quantifiers exceeding `maxRegexNodes`, etc.), so the caller reports
 `unknown` instead of approximating. -/
 def Regex.parseEcma? (pat : String) : Option Regex := do
@@ -881,8 +903,11 @@ where
     | 'v' => some (.char (Char.ofNat 0x0B), rest)
     | 'f' => some (.char (Char.ofNat 0x0C), rest)
     | 'r' => some (.char (Char.ofNat 0x0D), rest)
+    | 'x' | 'u' => do
+      let (ch, tail) ← hexEscape c rest
+      some (.char ch, tail)
     -- Only ECMA-262 SyntaxCharacter + `/` identity escapes are accepted; all
-    -- other escapes (\b, \B, \0..\9, \c, \x, \u, unsupported \p/\P, \k,
+    -- other escapes (\b, \B, \0..\9, \c, unsupported \p/\P, \k,
     -- unknown letters) conservatively return `none` (`unknown`).
     | ch =>
       if isEcmaSyntaxEscape ch then some (.char ch, rest)
@@ -920,7 +945,10 @@ where
       let ch := Char.ofNat 0x0D
       some ([(ch, ch)], some ch, rest)
     | '\\' :: c :: rest =>
-      if isEcmaSyntaxEscape c || c == '-' then some ([(c, c)], some c, rest)
+      if c == 'x' || c == 'u' then do
+        let (ch, tail) ← hexEscape c rest
+        some ([(ch, ch)], some ch, tail)
+      else if isEcmaSyntaxEscape c || c == '-' then some ([(c, c)], some c, rest)
       else none
     | '\\' :: [] => none
     | c :: rest => some ([(c, c)], some c, rest)

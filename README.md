@@ -52,7 +52,7 @@ reason: number is below the inclusive minimum (new #/properties/age/minimum, ins
 
 Every comparison returns one of three verdicts:
 
-* **compatible**: proved, for the supported subset of JSON Schema 2020-12.
+* **compatible**: proved for the supported JSON Schema subset.
 * **incompatible**: you get a concrete JSON instance that `old` accepts and
   `new` rejects, such as `{"age": 17}` after raising a minimum age from 17
   to 18.
@@ -263,8 +263,24 @@ counterexample was returned:
 
 ## Supported subset
 
-leanpact reads JSON Schema 2020-12. A schema may be `true`, `false`, or an
-arbitrarily nested object using these keywords:
+Schemas default to Draft 2020-12. Set `$schema` to
+`http://json-schema.org/draft-07/schema#` or
+`https://json-schema.org/draft/2019-09/schema` for the older dialects.
+Each document uses its own dialect, so comparisons can span drafts.
+
+* Draft-07 `definitions` and 2019-09 `$defs` retain their original pointer paths.
+  Draft-07 `$ref` ignores siblings. In 2019-09 siblings apply alongside the
+  referenced schema, and `"$recursiveRef": "#"` follows the chain of enclosing
+  resources with `"$recursiveAnchor": true`. The guarded recursion limits below apply.
+* Both older drafts translate tuple `items` into `prefixItems` and apply
+  `additionalItems` to the tail. Without a tuple, `additionalItems` has no effect.
+  Draft-07 `dependencies` splits into `dependentRequired` for string arrays and
+  `dependentSchemas` for schemas.
+* [Dialect.lean](Leanpact/Dialect.lean) proves the typed lowering rules for
+  tuples, dependencies, resolved references and recursive scope selection.
+  JSON decoding and URI resolution remain part of the trusted front end.
+
+A Draft 2020-12 schema may be `true`, `false`, or a nested object using these keywords.
 
 | Category | Supported keywords |
 | -------- | ------------------ |
@@ -276,14 +292,15 @@ arbitrarily nested object using these keywords:
 | Composition & conditionals | `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, `else` |
 | References & scoping | `$ref`, `$anchor`, `$dynamicRef`, `$dynamicAnchor`, `$id`, `$defs`, `definitions`, offline `--registry` maps, and guarded recursion (details below) |
 | Unevaluated applicators | `unevaluatedProperties` and `unevaluatedItems` with Draft 2020-12 annotation tracking across applicators, composition, conditionals, references, and nested `unevaluated*` |
-| Annotations (no validation effect) | `$schema` (2020-12 only), `$comment`, `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format` (annotation by default in 2020-12), `contentEncoding`, `contentMediaType`, `contentSchema`, `x-*` extensions |
+| Annotations (no validation effect) | `$schema`, `$comment`, `title`, `description`, `default`, `examples`, `deprecated`, `readOnly`, `writeOnly`, `format` (annotation by default in 2020-12), `contentEncoding`, `contentMediaType`, `contentSchema`, `x-*` extensions |
 
 Details for `Strings` and `References & scoping`:
 
 * **Verified ECMA-262 `pattern` subset**: operates over Unicode `Char` with the
   exact 25-codepoint `WhiteSpace ∪ LineTerminator` set for `\s`/`\S`,
-  LineTerminator-excluding `.`, escapes `\t`/`\n`/`\v`/`\f`/`\r`, class
-  backspace `[\b]`, Unicode 17.0 `General_Category=Letter`
+  LineTerminator-excluding `.`, escapes `\t`/`\n`/`\v`/`\f`/`\r`,
+  fixed-width hex escapes `\xHH` and `\uHHHH` (including UTF-16 surrogate pairs)
+  inside and outside classes, class backspace `[\b]`, Unicode 17.0 `General_Category=Letter`
   (`\p{Letter}`/`\p{L}`/`\P{Letter}`/`\P{L}`), and `SyntaxCharacter` identity
   escapes.
 * **References and resource scoping**: supports local JSON Pointer `$ref` (`#`
@@ -296,18 +313,24 @@ Details for `Strings` and `References & scoping`:
   specialized at instance depth for `validate` and finite `const`/`enum`
   sources.
 
+When the inner schemas agree structurally, both sides evaluate the same
+properties and array positions. The checker can prove inclusion by comparing
+the two `unevaluatedProperties` or `unevaluatedItems` schemas. In the opposite
+direction it tries adding a distinguishing value to a candidate object or
+array and validates the entire witness against both schemas.
+
 ### Conservative `unknown` boundaries
 
 leanpact never silently drops a validation-affecting keyword or approximates
 semantics it cannot prove. The following always return `unknown` (exit 2):
 
-* **Unsupported keywords**: draft-07 tuple `items` arrays, or any `$schema`
-  other than Draft 2020-12.
+* **Unsupported dialects and keywords** include unrecognized `$schema` URIs,
+  tuple `items` in 2020-12, and 2019-09 `$recursiveRef` values other than `#`.
 * **Regex features outside the verified subset**: backreferences (`\1`..`\9`),
   lookaround (`(?=...)`, `(?!...)`, `(?<=...)`, `(?<!...)`), word boundaries
   (`\b`, `\B` outside `[...]`), Unicode property escapes other than
-  `General_Category=Letter` / `L` (e.g. `\p{Number}`), control/hex/unknown
-  escapes (`\c`, `\x`, `\u`, `\0`..`\9`, or any non-syntax letter escape, never
+  `General_Category=Letter` / `L` (e.g. `\p{Number}`), malformed hex escapes,
+  unpaired surrogates, control and unknown escapes (`\c`, `\0`..`\9`, or any non-syntax letter escape, never
   turned into literal letters), mid-pattern anchors, unescaped `{`/`}`/`]`
   outside classes, single quantifiers above `maxQuantifierRepeat = 64`, or
   nested quantifiers whose total AST size exceeds `maxRegexNodes = 1024`.
@@ -517,7 +540,7 @@ and are tested instead of proved:
   duplicate object keys in schemas, instances, registries and OpenAPI
   documents as invalid input (exit 3).
 * **Schema translation** ([`Leanpact/Json.lean`](Leanpact/Json.lean))
-  maps a JSON Schema 2020-12 document (including local `$ref` resolution,
+  maps a JSON Schema document (including local `$ref` resolution,
   nested `$id` resource scoping, and conservative ECMA-262 regex parsing) to
   `Schema`. Unknown keywords and unsupported regex features are never dropped
   silently.

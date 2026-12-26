@@ -3,6 +3,18 @@ import Leanpact.Examples
 
 open Leanpact Leanpact.Cli
 
+private def regexTest (source value : String) : Bool :=
+  (Regex.parseEcma? source).any (fun rx => rx.matchesB value)
+
+#guard regexTest "^\\x2e\\u03C0$" ".π"
+#guard !regexTest "^\\x2e$" "a"
+#guard regexTest "^[\\x41-\\u005a]+$" "AZ"
+#guard regexTest "^\\uD83D\\uDE00+$" "😀😀"
+#guard regexTest "^[\\uD83D\\uDE00]$" "😀"
+#guard regexTest "^\\x00$" (String.singleton (Char.ofNat 0))
+#guard ["\\x", "\\x1", "\\x0g", "[\\u123]", "\\uDC00", "\\uD800\\u0041",
+  "\\u{41}", "[\\x62-\\x61]"].all fun pat => (Regex.parseEcma? pat).isNone
+
 /-- One test: old schema, new schema, expected status, expected counterexample. -/
 structure Case where
   name : String
@@ -231,8 +243,23 @@ def cases : List Case := [
     old := "{\"enum\":[{\"a\":1},{\"a\":2}]}",
     new := "{\"enum\":[{\"a\":1}]}",
     status := .incompatible },
+  { name := "draft-07 tuple lowers to 2020-12",
+    old := r##"{"$schema":"http://json-schema.org/draft-07/schema#","items":[true],"additionalItems":false}"##,
+    new := r#"{"prefixItems":[true],"items":false}"#, status := .compatible },
+  { name := "draft-07 mixed dependencies lower to 2020-12",
+    old := r##"{"$schema":"http://json-schema.org/draft-07/schema#","dependencies":{"a":["b"],"c":false}}"##,
+    new := r#"{"dependentRequired":{"a":["b"]},"dependentSchemas":{"c":false}}"#, status := .compatible },
+  { name := "malformed draft-07 dependency",
+    old := r##"{"$schema":"http://json-schema.org/draft-07/schema#","dependencies":{"a":[1]}}"##,
+    new := "true", status := .error },
+  { name := "2019-09 recursive reference without child descent",
+    old := r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$recursiveRef":"#"}"##,
+    new := "true", status := .unknown },
+  { name := "2019-09 unsupported recursive reference",
+    old := r##"{"$schema":"https://json-schema.org/draft/2019-09/schema","$recursiveRef":"#/other"}"##,
+    new := "true", status := .unknown },
   { name := "other draft unsupported",
-    old := "{\"$schema\":\"http://json-schema.org/draft-07/schema#\"}", new := "true",
+    old := "{\"$schema\":\"http://json-schema.org/draft-06/schema#\"}", new := "true",
     status := .unknown },
   { name := "integer exclusiveMinimum 0 implies minimum 1",
     old := "{\"type\":\"integer\",\"exclusiveMinimum\":0}",

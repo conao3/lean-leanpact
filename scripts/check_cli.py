@@ -619,6 +619,44 @@ def check_errors(binary):
         fail(f"unsupported regex report: {out!r}")
 
 
+def check_dialects(binary):
+    from jsonschema.validators import validator_for
+
+    with tempfile.TemporaryDirectory() as d:
+        old, new = pathlib.Path(d, "old.json"), pathlib.Path(d, "new.json")
+        for fixture in json.loads((ROOT / "tests/dialects.json").read_text()):
+            schema = fixture["schema"]
+            new.write_text(json.dumps(schema))
+            validator = validator_for(schema)(schema)
+            for outcome, want in (("valid", 0), ("invalid", 1)):
+                for value in fixture[outcome]:
+                    if validator.is_valid(value) != (want == 0):
+                        fail(f"invalid fixture expectation: {schema} {value}")
+                    for command, doc in (("validate", value), ("check", {"const": value})):
+                        old.write_text(json.dumps(doc))
+                        paths = (new, old) if command == "validate" else (old, new)
+                        code, out, err = run(binary, command, "--json", *map(str, paths))
+                        if code != want:
+                            fail(f"{command} {schema} {value}: expected {want}, got {code} {out} {err}")
+
+        for key, inner in [
+            ("unevaluatedProperties", {"required": ["id"], "allOf": [{"properties": {"id": True}}]}),
+            ("unevaluatedItems", {"prefixItems": [{"type": "string"}]}),
+        ]:
+            narrow = {**inner, key: {"type": "integer"}}
+            wide = {**inner, key: {"type": "number"}}
+            for a, b, want in [(narrow, wide, 0), (wide, narrow, 1)]:
+                old.write_text(json.dumps(a))
+                new.write_text(json.dumps(b))
+                code, out, _ = run(binary, "check", "--json", str(old), str(new))
+                if code != want:
+                    fail(f"{key} inclusion expected {want}, got {code} {out}")
+                elif want:
+                    w = json.loads(out)["counterexample"]
+                    if not Draft202012Validator(a).is_valid(w) or Draft202012Validator(b).is_valid(w):
+                        fail(f"{key} invalid witness {w}")
+
+
 def check_ecma_regex(binary):
     """Cross-check ECMA-262 regex semantics directly against Node.js when available."""
     import shutil
@@ -627,6 +665,10 @@ def check_ecma_regex(binary):
         print("node not on PATH; skipping live ECMA-262 engine check")
         return
     cases = [
+        (r"^\x2e$", "."),
+        (r"^\x2e$", "a"),
+        (r"^[\x41-\u005a]+$", "XYZ"),
+        (r"^\uD83D\uDE00+$", "😀😀"),
         ("^\\s$", "\u00a0"),
         ("^\\s$", "\u3000"),
         ("^\\s$", "\ufeff"),
@@ -654,7 +696,7 @@ def check_ecma_regex(binary):
     with tempfile.TemporaryDirectory() as d:
         op, np_ = pathlib.Path(d, "old.json"), pathlib.Path(d, "new.json")
         for pat, s in cases:
-            flags = "u" if "\\p{" in pat or "\\P{" in pat else ""
+            flags = "u"
             js = subprocess.run(
                 [node, "-e", "const [p, f, s] = JSON.parse(process.argv[1]); process.stdout.write(new RegExp(p, f).test(s) ? '1' : '0');",
                  json.dumps([pat, flags, s])],
@@ -697,6 +739,7 @@ def main():
     for case in json.loads((EXAMPLES / "cases.json").read_text()):
         check_case(binary, case)
     check_pairs(binary)
+    check_dialects(binary)
     check_ecma_regex(binary)
     check_errors(binary)
     if failures:

@@ -1,0 +1,77 @@
+[
+  {
+    "schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "definitions": {"a/b": {"type": "integer"}},
+      "items": [{"$ref": "#/definitions/a~1b", "type": "string"}, {"type": "string"}],
+      "additionalItems": false
+    },
+    "valid": [[], [2], [2, "x"]],
+    "invalid": [["x"], [2, false], [2, "x", null]]
+  },
+  {
+    "schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "dependencies": {"a": ["b", "c"], "b": {"required": ["d"]}},
+      "properties": {"d": {"items": [true], "additionalItems": {"type": "boolean"}}}
+    },
+    "valid": [{}, {"a": 0, "b": null, "c": 2, "d": [1, true]}],
+    "invalid": [{"a": 1}, {"b": 1}, {"d": [1, 2]}]
+  },
+  {
+    "schema": {
+      "$schema": "http://json-schema.org/draft-07/schema#",
+      "items": {"type": "integer"},
+      "additionalItems": false
+    },
+    "valid": [[1, 2, 3]],
+    "invalid": [[1, null]]
+  },
+  {
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2019-09/schema",
+      "$recursiveAnchor": true,
+      "$defs": {"label": {"type": "string"}},
+      "type": "object",
+      "required": ["name"],
+      "properties": {
+        "name": {"$ref": "#/$defs/label", "minLength": 1},
+        "children": {"items": {"$recursiveRef": "#"}}
+      }
+    },
+    "valid": [{"name": "a", "children": [{"name": "b", "children": [{"name": "c"}]}]}],
+    "invalid": [{"name": ""}, {"name": "a", "children": [{}]}, {"name": "a", "children": [{"name": 2}]}]
+  },
+  {
+    "schema": {
+      "$schema": "https://json-schema.org/draft/2019-09/schema",
+      "$id": "https://example.org/strict",
+      "$recursiveAnchor": true,
+      "$ref": "tree",
+      "required": ["label"],
+      "$defs": {
+        "tree": {
+          "$id": "tree",
+          "$recursiveAnchor": true,
+          "type": "object",
+          "properties": {"child": {"$recursiveRef": "#"}}
+        }
+      }
+    },
+    "valid": [{"label": 1, "child": {"label": 2}}],
+    "invalid": [{"label": 1, "child": {}}]
+  },
+  {
+    "schema": {
+      "patternProperties": {"^\\x61$": {"pattern": "^[\\x41-\\u005A]+\\u03c0$"}},
+      "unevaluatedProperties": false
+    },
+    "valid": [{"a": "AZπ"}],
+    "invalid": [{"a": "aπ"}, {"b": "AZπ"}]
+  },
+  {
+    "schema": {"prefixItems": [true], "contains": {"type": "integer"}, "unevaluatedItems": false},
+    "valid": [["x", 1, 2]],
+    "invalid": [["x", 1, "y"]]
+  }
+]

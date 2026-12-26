@@ -1,5 +1,6 @@
 import Lean.Data.Json
 import Leanpact.Check
+import Leanpact.Dialect
 
 /-!
 # JSON and JSON Schema front end (unverified boundary)
@@ -7,11 +8,11 @@ import Leanpact.Check
 This file converts parsed JSON (`Lean.Json`) into the verified model and back.
 It is **not** covered by the main theorems: the theorems speak about
 `Leanpact.Schema` and `Leanpact.JVal`, and this file is trusted to map JSON
-Schema 2020-12 documents onto them faithfully. The CLI tests and the
+Schema documents onto them faithfully. The CLI tests and the
 cross-check against an independent validator exercise this boundary.
 
 The translation is conservative: any keyword or feature it does not understand
-(such as draft-07 tuple `items` arrays, non-2020-12 `$schema`, unsupported
+(such as unknown `$schema` URIs, unsupported
 ECMA-262 regex constructs like lookaround, backreferences, or Unicode categories
 outside `General_Category=Letter`, external remote `$ref` absent from both the
 document and any explicit offline `--registry`, nonproductive cyclic
@@ -377,6 +378,40 @@ def parsePrim? (path : String) : Json → P (Option Prim)
   | .str s => pure (some (.str s))
   | .arr _ | .obj _ => pure none
 
+private inductive Draft where
+  | seven | nineteen | twenty
+  deriving BEq
+
+private def draftOf (j : Json) (fallback : Draft := .twenty) : Draft :=
+  match (j.getObjVal? "$schema").toOption with
+  | some (.str uri) =>
+    match (uri.dropSuffix "#").toString with
+    | "http://json-schema.org/draft-07/schema" | "https://json-schema.org/draft-07/schema" => .seven
+    | "https://json-schema.org/draft/2019-09/schema" => .nineteen
+    | _ => .twenty
+  | _ => fallback
+
+/-- Direct subschemas and their original pointer suffixes. Data keywords
+such as const and enum must never introduce resources or anchors. -/
+private def schemaChildren (draft : Draft) (k : String) (v : Json) : List (String × Json) :=
+  let named := fun () =>
+    match v with
+    | .obj m => m.toList.map fun (key, s) => (s!"{k}/{escapeToken key}", s)
+    | _ => []
+  let indexed := fun () =>
+    match v with
+    | .arr xs => xs.toList.zipIdx.map fun (s, i) => (s!"{k}/{i}", s)
+    | _ => []
+  match k with
+  | "dependencies" => if draft == .seven then named () else []
+  | "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" => named ()
+  | "allOf" | "anyOf" | "oneOf" | "prefixItems" => indexed ()
+  | "items" => if draft != .twenty && (v matches .arr _) then indexed () else [(k, v)]
+  | "additionalItems" => if draft == .twenty then [] else [(k, v)]
+  | "additionalProperties" | "contains" | "propertyNames" | "unevaluatedProperties"
+  | "unevaluatedItems" | "not" | "if" | "then" | "else" => [(k, v)]
+  | _ => []
+
 /-- A matched `$anchor` or `$dynamicAnchor` within a single schema resource. -/
 private structure AnchorMatch where
   target : Json
@@ -386,7 +421,7 @@ private structure AnchorMatch where
 /-- Find all subschema objects in `root` that declare `"$anchor": target` or
 `"$dynamicAnchor": target` within the same JSON Schema resource (never crossing
 a nested `$id` boundary and only traversing schema-valued keywords). -/
-private def findLocalAnchors (fuel : Nat) (isRoot : Bool) (target : String) (j : Json) :
+private def findLocalAnchors (draft : Draft) (fuel : Nat) (isRoot : Bool) (target : String) (j : Json) :
     List AnchorMatch :=
   match fuel with
   | 0 => []
@@ -406,20 +441,8 @@ private def findLocalAnchors (fuel : Nat) (isRoot : Bool) (target : String) (j :
             | some (.str a) => if a == target then [{ target := j, isDynamic := false, isRoot }] else []
             | _ => []
         let sub := kvs.toList.flatMap fun (k, v) =>
-          match k with
-          | "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" =>
-            match v with
-            | .obj m => m.toList.flatMap fun (_, sv) => findLocalAnchors fuel' false target sv
-            | _ => []
-          | "allOf" | "anyOf" | "oneOf" | "prefixItems" =>
-            match v with
-            | .arr xs => xs.toList.flatMap (findLocalAnchors fuel' false target)
-            | _ => []
-          | "items" | "additionalProperties" | "contains" | "propertyNames"
-          | "unevaluatedProperties" | "unevaluatedItems"
-          | "not" | "if" | "then" | "else" =>
-            findLocalAnchors fuel' false target v
-          | _ => []
+          (schemaChildren draft k v).flatMap fun (_, sv) =>
+            findLocalAnchors draft fuel' false target sv
         dynHere ++ plainHere ++ sub
     | _ => []
 
@@ -580,12 +603,14 @@ private structure ResourceEntry where
   baseUri : String
   root : Json
   resPath : String
+  draft : Draft
 
 /-- An entry on the Draft 2020-12 dynamic scope stack (outermost-first). -/
 private structure DynScopeEntry where
   root : Json
   baseUri : String
   resPath : String
+  draft : Draft
 
 private def pushDynScope (scope : List DynScopeEntry) (e : DynScopeEntry) : List DynScopeEntry :=
   match scope.getLast? with
@@ -594,40 +619,25 @@ private def pushDynScope (scope : List DynScopeEntry) (e : DynScopeEntry) : List
 
 /-- Collect all embedded `$id` schema resources inside a JSON Schema 2020-12 document,
 traversing only schema-valued keywords (never `const`/`enum`/`default`/`examples`). -/
-private def collectResources (fuel : Nat) (baseUri : String) (path : String) (j : Json) :
+private def collectResources (fuel : Nat) (inherited : Draft) (baseUri : String) (path : String) (j : Json) :
     List ResourceEntry :=
   match fuel with
   | 0 => []
   | fuel' + 1 =>
     match j with
     | .obj kvs =>
+      let draft := draftOf j inherited
       let (curUri, here) : String × List ResourceEntry :=
         match kvs.get? "$id" with
         | some (.str idStr) =>
           if (idStr.splitOn "#").length > 1 then (baseUri, [])
           else
             let resolved := resolveUri baseUri idStr
-            (resolved, [{ lookupUri := resolved, baseUri := resolved, root := j, resPath := path }])
+            (resolved, [{ lookupUri := resolved, baseUri := resolved, root := j, resPath := path, draft }])
         | _ => (baseUri, [])
       let sub : List ResourceEntry := kvs.toList.flatMap fun (k, v) =>
-        let p := s!"{path}/{escapeToken k}"
-        match k with
-        | "$defs" | "definitions" | "properties" | "patternProperties" | "dependentSchemas" =>
-          match v with
-          | Json.obj m => m.toList.flatMap fun (sk, sv) =>
-              collectResources fuel' curUri s!"{p}/{escapeToken sk}" sv
-          | _ => []
-        | "allOf" | "anyOf" | "oneOf" | "prefixItems" =>
-          match v with
-          | Json.arr xs =>
-            xs.toList.zipIdx.flatMap fun (sv, idx) =>
-              collectResources fuel' curUri s!"{p}/{idx}" sv
-          | _ => []
-        | "items" | "additionalProperties" | "contains" | "propertyNames"
-        | "unevaluatedProperties" | "unevaluatedItems"
-        | "not" | "if" | "then" | "else" =>
-          collectResources fuel' curUri p v
-        | _ => []
+        (schemaChildren draft k v).flatMap fun (suffix, sv) =>
+          collectResources fuel' draft curUri s!"{path}/{suffix}" sv
       here ++ sub
     | _ => []
 
@@ -657,14 +667,14 @@ def normalizeRegistry (registry : List (String × Json)) : Except String (List (
 explicitly supplied `(retrievalUri, schemaJson)` entries. -/
 private def buildResources (rootDoc : Json) (registry : List (String × Json)) :
     List ResourceEntry :=
-  let fromRoot := collectResources maxSchemaDepth "" "#" rootDoc
+  let fromRoot := collectResources maxSchemaDepth .twenty "" "#" rootDoc
   let fromReg := registry.flatMap fun (rawRegUri, regDoc) =>
     let regUri :=
       match splitFirstChar rawRegUri '#' with
       | (base, some "") => base
       | _ => rawRegUri
     let regPath := s!"reg:{regUri}#"
-    let collected := collectResources maxSchemaDepth regUri regPath regDoc
+    let collected := collectResources maxSchemaDepth .twenty regUri regPath regDoc
     let (hasTopId, regBaseUri) :=
       match regDoc with
       | .obj kvs =>
@@ -677,14 +687,14 @@ private def buildResources (rootDoc : Json) (registry : List (String × Json)) :
     if hasTopId && regBaseUri == regUri then
       collected
     else
-      { lookupUri := regUri, baseUri := regBaseUri, root := regDoc, resPath := regPath } :: collected
+      { lookupUri := regUri, baseUri := regBaseUri, root := regDoc, resPath := regPath, draft := draftOf regDoc } :: collected
   fromRoot ++ fromReg
 
-/-- Parse a JSON Schema 2020-12 document recursively with resource-scoped `$ref`,
+/-- Parse a JSON Schema document recursively with resource-scoped `$ref`,
 Draft 2020-12 `$dynamicRef`/`$dynamicAnchor` dynamic scopes, offline registry
 resources, optional instance-depth specialization for productive recursive
 references, and a total schema-node expansion budget. -/
-private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
+private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List ResourceEntry)
     (dynScope : List DynScopeEntry)
     (resourceRoot : Json) (resourceBaseUri : String) (resourcePath : String)
     (skipOwnId : Bool) (instanceDepth? : Option Nat)
@@ -727,7 +737,7 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
       | some _ => throw s!"{path}/$id: expected a string"
 
       let curScope := pushDynScope dynScope
-        { root := curRoot, baseUri := curBaseUri, resPath := curResPath }
+        { root := curRoot, baseUri := curBaseUri, resPath := curResPath, draft }
 
       -- Helper to resolve `$ref` (`isDynamic = false`) or `$dynamicRef` (`isDynamic = true`).
       -- Dynamic anchor search inspects resource scopes outermost first. For
@@ -741,8 +751,14 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
         let (uriPart, fragOpt) := splitFirstChar refStr '#'
         let frag := fragOpt.getD ""
         let targetResource? : Option ResourceEntry :=
-          if uriPart.isEmpty then
-            some { lookupUri := curBaseUri, baseUri := curBaseUri, root := curRoot, resPath := curResPath }
+          if kwName == "$recursiveRef" then
+            let here : DynScopeEntry := ⟨curRoot, curBaseUri, curResPath, draft⟩
+            let anchored (e : DynScopeEntry) :=
+              e.draft == .nineteen && (e.root.getObjVal? "$recursiveAnchor").toOption == some (.bool true)
+            let target := Dialect.recursiveTarget anchored here curScope.reverse.tail
+            some ⟨target.baseUri, target.baseUri, target.root, target.resPath, target.draft⟩
+          else if uriPart.isEmpty then
+            some { lookupUri := curBaseUri, baseUri := curBaseUri, root := curRoot, resPath := curResPath, draft }
           else
             let resolvedUri := resolveUri curBaseUri uriPart
             match resources.filter (fun r => r.lookupUri == resolvedUri) with
@@ -757,10 +773,10 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
           | none => throw s!"{path}/{kwName}: invalid percent-encoding in '{refStr}'"
           | some decoded =>
             let tScope := pushDynScope curScope
-              { root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath }
+              { root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath, draft := entry.draft }
             if !decoded.isEmpty && !decoded.startsWith "/" then
               -- Plain-name fragment `#name`: anchor or dynamicAnchor.
-              let localMatches := findLocalAnchors maxSchemaDepth true decoded entry.root
+              let localMatches := findLocalAnchors entry.draft maxSchemaDepth true decoded entry.root
               let finalTarget? : Option (DynScopeEntry × AnchorMatch × List DynScopeEntry) :=
                 if isDynamic then
                   -- Draft 2020-12 bookending: dynamic scope search applies ONLY if the
@@ -769,18 +785,18 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
                   | [m] =>
                     if m.isDynamic then
                       let found? := tScope.findSome? fun se =>
-                        match (findLocalAnchors maxSchemaDepth true decoded se.root).filter (·.isDynamic) with
+                        match (findLocalAnchors se.draft maxSchemaDepth true decoded se.root).filter (·.isDynamic) with
                         | [dm] => some (se, dm, tScope)
                         | _ => none
                       found?.orElse fun _ =>
-                        some ({ root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath }, m, tScope)
+                        some ({ root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath, draft := entry.draft }, m, tScope)
                     else
-                      some ({ root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath }, m, tScope)
+                      some ({ root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath, draft := entry.draft }, m, tScope)
                   | _ => none
                 else
                   match localMatches with
                   | [m] =>
-                    some ({ root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath }, m, tScope)
+                    some ({ root := entry.root, baseUri := entry.baseUri, resPath := entry.resPath, draft := entry.draft }, m, tScope)
                   | _ => none
               match finalTarget? with
               | none =>
@@ -798,7 +814,7 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
                   pure none
                 else
                   let targetPath := s!"{se.resPath}#{decoded}"
-                  let rs ← parseSchemaRec fuel' resources nextScope se.root se.baseUri se.resPath
+                  let rs ← parseSchemaRec fuel' se.draft resources nextScope se.root se.baseUri se.resPath
                     am.isRoot instanceDepth? (visitKey :: visiting) targetPath am.target false
                     (guardTrail.map (key :: ·)) (key :: guardPath)
                   pure (some rs)
@@ -818,7 +834,7 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
                   pure none
                 | .found target =>
                   let targetPath := if decoded.isEmpty then entry.resPath else s!"{entry.resPath}{decoded}"
-                  let rs ← parseSchemaRec fuel' resources tScope entry.root entry.baseUri entry.resPath
+                  let rs ← parseSchemaRec fuel' entry.draft resources tScope entry.root entry.baseUri entry.resPath
                     decoded.isEmpty instanceDepth? (visitKey :: visiting) targetPath target false
                     (guardTrail.map (key :: ·)) (key :: guardPath)
                   pure (some rs)
@@ -834,8 +850,20 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
           refSchema ← resolveRef false "$ref" refStr
       | some _ => throw s!"{path}/$ref: expected a string"
 
+      -- Draft-07 reference objects ignore sibling assertions. The original
+      -- resource remains available to pointers into sibling definitions.
+      if draft == .seven && (kvs.get? "$ref").isSome then
+        return Dialect.withReferences true refSchema none []
+
       let mut dynRefSchema : Option Schema := none
-      match kvs.get? "$dynamicRef" with
+      if draft == .nineteen then
+        match kvs.get? "$recursiveRef" with
+        | none => pure ()
+        | some (.str "#") =>
+          if !syntaxOnly then dynRefSchema ← resolveRef false "$recursiveRef" "#"
+        | some (.str _) => unsupported s!"{path}/$recursiveRef (expected '#')"
+        | _ => throw s!"{path}/$recursiveRef: expected a string"
+      match if draft == .twenty then kvs.get? "$dynamicRef" else none with
       | none => pure ()
       | some (.str refStr) =>
         if !syntaxOnly then
@@ -844,7 +872,7 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
 
       -- Same-value recursive descent (does not decrease instance depth).
       let recSame (subPath : String) (subJ : Json) : P Schema :=
-        parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+        parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
           false instanceDepth? visiting subPath subJ syntaxOnly guardTrail guardPath
 
       -- Strictly-smaller-child recursive descent (decreases instance depth when specialized;
@@ -852,31 +880,31 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
       -- since no JSON value of depth 0 has any object properties or array elements).
       let recChild (subPath : String) (subJ : Json) : P Schema :=
         if syntaxOnly then
-          parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+          parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
             false none visiting subPath subJ true
         else
           match instanceDepth? with
           | some 0 => pure Schema.top
           | some (d + 1) =>
-            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+            parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
               false (some d) [] subPath subJ false
           | none =>
-            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+            parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
               false none visiting subPath subJ false (guardTrail.map fun _ => []) guardPath
 
       -- Property-name recursive descent (keys are always strings, i.e. depth 0).
       let recPropName (subPath : String) (subJ : Json) : P Schema :=
         if syntaxOnly then
-          parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+          parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
             false none visiting subPath subJ true
         else
           match instanceDepth? with
           | some 0 => pure Schema.top
           | some (_ + 1) =>
-            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+            parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
               false (some 0) [] subPath subJ false
           | none =>
-            parseSchemaRec fuel' resources curScope curRoot curBaseUri curResPath
+            parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
               false none visiting subPath subJ false (guardTrail.map fun _ => []) guardPath
 
       let mut types : Kinds := {}
@@ -902,6 +930,9 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
       let mut minP : Option Nat := none
       let mut maxP : Option Nat := none
       let mut pnames : Option Schema := none
+      let mut legacyItems : Dialect.Items := .uniform none
+      let mut extraItems : Option Schema := none
+      let mut deps : List Dialect.Dependency := []
       let mut depReq : List (String × List String) := []
       let mut depSch : List (String × Schema) := []
       let mut ifS : Option Schema := none
@@ -914,7 +945,16 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
 
       for (k, v) in kvs.toList do
         let p := s!"{path}/{escapeToken k}"
+        if draft != .twenty && ["prefixItems", "$dynamicRef", "$dynamicAnchor"].contains k ||
+            draft == .seven && ["dependentRequired", "dependentSchemas", "unevaluatedProperties",
+              "unevaluatedItems", "minContains", "maxContains", "$anchor"].contains k then
+          unsupported p
+          continue
         match k with
+        | "$recursiveRef" => if draft != .nineteen then unsupported p
+        | "$recursiveAnchor" =>
+          if draft != .nineteen then unsupported p
+          else if !(v matches .bool _) then throw s!"{p}: expected a boolean"
         | "$ref" | "$dynamicRef" | "$id" => pure ()
         | "$defs" | "definitions" =>
           if syntaxOnly then
@@ -930,7 +970,9 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
           | _ => throw s!"{p}: expected a string"
         | "$schema" =>
           match v with
-          | .str u => if !draft2020.contains u then unsupported s!"{p} (draft '{u}')"
+          | .str u =>
+            if draftOf j != draft || (draft == .twenty && !draft2020.contains u) then
+              unsupported s!"{p} (draft '{u}')"
           | _ => throw s!"{p}: expected a string"
         | "type" =>
           types ← parseType p v
@@ -983,11 +1025,24 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
             pref := ps
             hasAtomConstraint := true
           | _ => throw s!"{p}: expected an array of schemas"
+        | "additionalItems" =>
+          if draft == .twenty then unsupported p
+          else if syntaxOnly || (kvs.get? "items" matches some (.arr _)) then
+            extraItems := some (← recChild p v)
         | "items" =>
           match v with
-          | .arr _ => unsupported s!"{p} (draft-07 array items not supported; use prefixItems)"
+          | .arr xs =>
+            if draft == .twenty then unsupported s!"{p} (draft-07 array items not supported; use prefixItems)"
+            else
+              if xs.isEmpty then throw s!"{p}: tuple items must be non-empty"
+              let mut slots := #[]
+              for idx in [:xs.size] do
+                slots := slots.push (← recChild s!"{p}/{idx}" xs[idx]!)
+              legacyItems := .tuple slots.toList
+              hasAtomConstraint := true
           | _ =>
             items := some (← recChild p v)
+            legacyItems := .uniform items
             hasAtomConstraint := true
         | "contains" =>
           containsSchema := some (← recChild p v)
@@ -1054,6 +1109,17 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
         | "propertyNames" =>
           pnames := some (← recPropName p v)
           hasAtomConstraint := true
+        | "dependencies" =>
+          if draft != .seven then
+            unsupported p
+          else
+            let .obj ds := v | throw s!"{p}: expected an object"
+            for (key, value) in ds.toList do
+              let sub := s!"{p}/{escapeToken key}"
+              match value with
+              | .arr _ => deps := .names key (← parseStringArray sub value) :: deps
+              | _ => deps := .schema key (← recSame sub value) :: deps
+            hasAtomConstraint := true
         | "dependentRequired" =>
           match v with
           | .obj ds =>
@@ -1155,25 +1221,20 @@ private def parseSchemaRec (fuel : Nat) (resources : List ResourceEntry)
       if !patPropsList.isEmpty then
         extraConstraints := extraConstraints ++ [.patProps patPropsList (props.map Prod.fst) add]
 
+      let base : Scalar := { types, lower, upper, minLength, maxLength, minItems, maxItems, enum := primEnum }
       let atomSchema : Schema :=
-        .atom
-          { types, lower, upper, minLength, maxLength, minItems, maxItems, enum := primEnum }
-          mult enumAny pref items uniq cont props req atomAdd minP maxP pnames depReq depSch
+        if draft == .twenty then
+          .atom base mult enumAny pref items uniq cont props req atomAdd minP maxP pnames depReq depSch
+        else
+          let allDeps := deps.reverse ++ depReq.map (fun (k, rs) => .names k rs) ++
+            depSch.map (fun (k, t) => .schema k t)
+          Dialect.lower legacyItems extraItems allDeps base mult enumAny uniq cont props req atomAdd minP maxP pnames
 
-      let mut parts : List Schema := []
-      if let some rs := refSchema then
-        parts := parts ++ [rs]
-      if let some drs := dynRefSchema then
-        parts := parts ++ [drs]
-      if hasAtomConstraint || (refSchema.isNone && dynRefSchema.isNone && extraConstraints.isEmpty) then
-        parts := parts ++ [atomSchema]
-      parts := parts ++ extraConstraints
-
-      let core : Schema :=
-        match parts with
-        | [] => Schema.top
-        | [single] => single
-        | many => .allOf many
+      let siblings :=
+        if hasAtomConstraint || (refSchema.isNone && dynRefSchema.isNone && extraConstraints.isEmpty) then
+          atomSchema :: extraConstraints
+        else extraConstraints
+      let core := Dialect.withReferences (draft == .seven) refSchema dynRefSchema siblings
       let withUnevalProps : Schema :=
         match unevalPropsS with
         | some up => .unevalProps core up
@@ -1201,10 +1262,10 @@ def parseSchemaWith (j : Json) (registry : List (String × Json) := [])
   -- Preflight full unspecialized syntax (including `$defs`/`definitions` children
   -- and any explicit registry schemas) so invalid schemas always return error
   -- (exit 3) independent of `instanceDepth?`.
-  let _ ← (parseSchemaRec maxSchemaDepth resources [] j "" "#" false none [] "#" j true).run {}
+  let _ ← (parseSchemaRec maxSchemaDepth (draftOf j) resources [] j "" "#" false none [] "#" j true).run {}
   for (regUri, regDoc) in registry do
-    let _ ← (parseSchemaRec maxSchemaDepth resources [] regDoc regUri s!"reg:{regUri}#" false none [] s!"reg:{regUri}#" regDoc true).run {}
-  let (s, st) ← (parseSchemaRec maxSchemaDepth resources [] j "" "#" false instanceDepth? [] "#" j false).run {}
+    let _ ← (parseSchemaRec maxSchemaDepth (draftOf regDoc) resources [] regDoc regUri s!"reg:{regUri}#" false none [] s!"reg:{regUri}#" regDoc true).run {}
+  let (s, st) ← (parseSchemaRec maxSchemaDepth (draftOf j) resources [] j "" "#" false instanceDepth? [] "#" j false).run {}
   pure (s, st.unsupported)
 
 /-- Audit static reference cycles using the ordinary parser and its validation and
@@ -1216,11 +1277,11 @@ placeholder returned at a guarded edge is discarded: it must never be used to
 infer a language inclusion. Call only after the normal syntax preflight. -/
 def guardedReferencesSupported (j : Json) (registry : List (String × Json)) : Bool :=
   let resources := buildResources j registry
-  match (parseSchemaRec maxSchemaDepth resources [] j "" "#" false none [] "#" j false (some [])).run {} with
+  match (parseSchemaRec maxSchemaDepth (draftOf j) resources [] j "" "#" false none [] "#" j false (some [])).run {} with
   | .ok (_, st) => st.unsupported.isEmpty
   | .error _ => false
 
-/-- Parse a standalone JSON Schema 2020-12 document (no external registry, no
+/-- Parse a standalone JSON Schema document (no external registry, no
 instance-depth specialization). -/
 def parseSchema (j : Json) : Except String (Schema × Array String) :=
   parseSchemaWith j [] none

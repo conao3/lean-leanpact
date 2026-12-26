@@ -545,6 +545,20 @@ def candidatesFuel (fuel : Nat) (a b : Schema) : List JVal :=
           let vs := (samplePool (min fuel 3) s1).take 2
           ks.flatMap fun k => vs.map fun v => JVal.obj [(k, v)]
         [.obj []] ++ fromPats1 ++ [.null, .bool true, .num 0, .str "a", .arr []]
+      | .unevalProps inner u, .unevalProps target v =>
+        let bad := ((candidatesFuel fuel u v).filter (IsWitness u v)).take 4
+        let extended := (samplePool (min fuel 4) inner).flatMap fun
+          | .obj kvs =>
+            let k := freshKey (kvs.map Prod.fst)
+            bad.map fun x => JVal.obj ((k, x) :: kvs)
+          | _ => []
+        extended ++ candidatesFuel fuel inner (.unevalProps target v)
+      | .unevalItems inner u, .unevalItems target v =>
+        let bad := ((candidatesFuel fuel u v).filter (IsWitness u v)).take 4
+        let extended := (samplePool (min fuel 4) inner).flatMap fun
+          | .arr xs => bad.map fun x => JVal.arr (xs ++ [x])
+          | _ => []
+        extended ++ candidatesFuel fuel inner (.unevalItems target v)
       | .unevalProps inner1 _, b2 =>
         candidatesFuel fuel inner1 b2 ++ samplePool (min fuel 3) inner1
       | a1, .unevalProps inner2 u2 =>

@@ -325,6 +325,10 @@ def Schema.structuralEq (a b : Schema) : Bool :=
 theorem structuralEq_refl (a : Schema) : a.structuralEq a = true :=
   schemaSameF_refl a (by omega)
 
+/-- Exact equality preserves evaluation annotations as well as acceptance. -/
+theorem structuralEq_eq {a b : Schema} (h : a.structuralEq b = true) : a = b :=
+  schemaSameF_sound h
+
 /-- Exact equality suffices for compatibility without normalizing either schema. -/
 theorem structuralEq_sound {a b : Schema} (h : a.structuralEq b = true) : Compatible a b := by
   rw [show a = b from schemaSameF_sound h]
