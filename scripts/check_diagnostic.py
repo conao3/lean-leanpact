@@ -118,6 +118,16 @@ def main(root):
     # A concrete counterexample is still valid after exact-depth rechecking.
     probe(root, {"not": schema(28)}, {"not": schema(17)}, 1, witness={"age": 17}, precise=False)
     probe(root, True, {"unsupportedTestKeyword": 0}, 2, why="unsupported-keyword")
+    for bad in [{"limit foo": 1}, {"resource boundary": 1},
+                {"properties": {"budget x": {"custom": 1}}}]:
+        probe(root, True, bad, 2, why="unsupported-keyword")
+        probe(root, bad, True, 2, why="unsupported-keyword")
+    probe(root, True, {"pattern": "a{64}"}, 1)
+    for pattern, code in [("a{65}", "resource-limit"), ("a{1,65}", "resource-limit"),
+                          ("((a{10}){10}){10}", "resource-limit"), ("(?=a)", "unsupported-keyword")]:
+        probe(root, True, {"pattern": pattern}, 2, why=code)
+        probe(root, {"patternProperties": {pattern: True}}, True, 2, why=code)
+    probe(root, {"pattern": "a{65}"}, {"$ref": "missing"}, 2, why="reference")
     print("Diagnostic, guarded recursion and serialization checks passed.")
 
 

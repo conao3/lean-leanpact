@@ -16,6 +16,8 @@ const schemas = [
   '{"type":"integer","exclusiveMinimum":0}', '{"type":"integer","minimum":1}',
   '{"type":"number","exclusiveMinimum":0,"exclusiveMaximum":0.01}',
   '{"type":"string","minLength":2}', '{"type":"string","pattern":"^ab"}', '{"type":"string","pattern":"(?=abc)"}',
+  '{"properties":{"budget x":{"custom":1}}}', '{"resource boundary":1}',
+  '{"pattern":"a{65}"}', '{"patternProperties":{"((a{10}){10}){10}":true}}',
   '{"type":"array","items":{"type":"boolean"}}',
   '{"type":"object","additionalProperties":false}',
   '{"type":"object","properties":{"nickname":{"type":"string"}}}',

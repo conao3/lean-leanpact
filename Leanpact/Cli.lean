@@ -89,15 +89,10 @@ def parseRegistry (text : String) : Except String (List (String × Json) × Arra
           | .error e => throw s!"registry: {e}"
         | _ => throw "registry: expected a JSON object mapping URIs to schemas"
 
-/-- Parse one schema document with an optional offline URI-to-schema registry
-and optional instance-depth specialization. Resource limits (extreme numeric
-exponents and excessive JSON nesting depth) are reported as `unknown` (via the
-unsupported list) rather than malformed-input errors, while syntactically
-invalid JSON, duplicate object keys or invalid schemas are errors. -/
-def loadSchemaWith (label text : String) (registry : List (String × Json) := [])
-    (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
+private def loadSchemaReport (label text : String) (registry : List (String × Json) := [])
+    (instanceDepth? : Option Nat := none) : Except String (Schema × JsonFront.SchemaReport) := do
   if JsonFront.rawJsonDepthExceeded maxDepth text then
-    pure (Schema.top, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+    pure (Schema.top, { unsupported := #[s!"# (JSON nesting depth exceeds limit {maxDepth})"], causes := #[.limit] })
   else
     -- Guard extreme numeric exponents (both positive like `1e10001` and negative
     -- like `1e-10001`) BEFORE `Json.parse` allocates huge integers.
@@ -105,16 +100,31 @@ def loadSchemaWith (label text : String) (registry : List (String × Json) := []
     | some sanitized =>
       match parseJson sanitized with
       | .ok _ =>
-        pure (Schema.top, #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"])
+        pure (Schema.top, { unsupported := #[s!"# (number exponent exceeds limit {JsonFront.maxDecimalExponent})"], causes := #[.limit] })
       | .error e => throw s!"{label}: {e}"
     | none =>
       let j ← (parseJson text).mapError (s!"{label}: {·}")
       if JsonFront.jsonDepthExceeded maxDepth j then
-        pure (Schema.top, #[s!"# (JSON nesting depth exceeds limit {maxDepth})"])
+        pure (Schema.top, { unsupported := #[s!"# (JSON nesting depth exceeds limit {maxDepth})"], causes := #[.limit] })
       else
-        match JsonFront.parseSchemaWith j registry instanceDepth? with
+        match JsonFront.parseSchemaReport j registry instanceDepth? with
         | .ok r => pure r
         | .error e => throw s!"{label}: invalid schema: {e}"
+
+/-- Parse one schema document with an optional offline URI-to-schema registry
+and optional instance-depth specialization. Resource limits (extreme numeric
+exponents and excessive JSON nesting depth) are reported as `unknown` (via the
+unsupported list) rather than malformed-input errors, while syntactically
+invalid JSON, duplicate object keys or invalid schemas are errors. -/
+def loadSchemaWith (label text : String) (registry : List (String × Json) := [])
+    (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
+  let (schema, report) ← loadSchemaReport label text registry instanceDepth?
+  pure (schema, report.unsupported)
+
+private def unknownCode (causes : Array JsonFront.UnsupportedCause) : String :=
+  if causes.any (fun c => c == .reference || c == .cycle) then "reference"
+  else if causes.contains .limit then "resource-limit"
+  else "unsupported-keyword"
 
 /-- Parse one standalone schema document (no external registry, no depth specialization). -/
 def loadSchema (label text : String) : Except String (Schema × Array String) :=
@@ -152,14 +162,15 @@ def runValidateWith (registry : List (String × Json)) (schemaText instanceText 
   | .error e => { status := .error, message := e }
   | .ok (v, ui) =>
     if !ui.isEmpty then
-      { status := .unknown, unsupportedOld := ui, oldLabel := "instance",
+      { status := .unknown, unsupportedOld := ui, oldLabel := "instance", reasonCode := some "resource-limit",
         message := "instance uses features outside the supported subset" }
     else
-      match loadSchemaWith "schema" schemaText registry (some v.depth) with
+      match loadSchemaReport "schema" schemaText registry (some v.depth) with
       | .error e => { status := .error, message := e }
       | .ok (s, us) =>
-        if !us.isEmpty then
-          { status := .unknown, unsupportedNew := us, newLabel := "schema",
+        if !us.unsupported.isEmpty then
+          { status := .unknown, unsupportedNew := us.unsupported, reasonCode := some (unknownCode us.causes),
+            newLabel := "schema",
             message := "schema uses features outside the supported subset" }
         else if validate s v then
           { status := .compatible, message := "instance is valid under the schema" }
@@ -177,17 +188,9 @@ private def witnessed (oldText newText : String) (j : Json) : Outcome :=
   { status := .incompatible, counterexample := some j, diagnostic := some d,
     message := "the old schema accepts this instance but the new schema rejects it" }
 
-private def unknownCode (u : Array String) : String :=
-  if u.any (fun p => p.contains " (cyclic " || p.contains " (unresolved " ||
-      p.contains " (ambiguous " || p.contains " (non-local " || p.contains "resource boundary") then
-    "reference"
-  else if u.any (fun p => p.contains "exceeds limit" || p.contains "limit " || p.contains "budget ") then
-    "resource-limit"
-  else "unsupported-keyword"
-
-private def unsupportedResult (uo un : Array String) : Outcome :=
-  let code := unknownCode (uo ++ un)
-  { status := .unknown, unsupportedOld := uo, unsupportedNew := un, reasonCode := some code,
+private def unsupportedResult (uo un : JsonFront.SchemaReport) : Outcome :=
+  let code := unknownCode (uo.causes ++ un.causes)
+  { status := .unknown, unsupportedOld := uo.unsupported, unsupportedNew := un.unsupported, reasonCode := some code,
     message := match code with
       | "reference" => "a reference could not be resolved or recursive inclusion was not established"
       | "resource-limit" => "schema translation reached a resource limit"
@@ -212,10 +215,10 @@ private def recursiveWitness? (registry : List (String × Json)) (a b : Json) : 
 guarded reference cycles under the same immutable offline registry.
 The widening rule uses the parsed certificate in Recursive.parsedIncludes_sound. -/
 private def recursiveOutcome? (registry : List (String × Json)) (ot nt : String)
-    (uo un : Array String) : Option Outcome := do
+    (uo un : JsonFront.SchemaReport) : Option Outcome := do
   -- Requiring cycles on *both* sides preserves conservative processing of
   -- an unrestricted nonrecursive source against a recursive target.
-  guard (!uo.isEmpty && !un.isEmpty && (uo ++ un).all (·.contains " (cyclic "))
+  guard (!uo.causes.isEmpty && !un.causes.isEmpty && (uo.causes ++ un.causes).all (· == .cycle))
   let old ← (Json.parse ot).toOption
   let new ← (Json.parse nt).toOption
   guard (JsonFront.guardedReferencesSupported old registry && JsonFront.guardedReferencesSupported new registry)
@@ -233,18 +236,18 @@ which is exact on every instance accepted by `old`; general sources can be certi
 positive-grammar inclusion rule. Bounded expansion only proposes witnesses,
 which are rechecked on the originals at the exact serialized instance depth. -/
 def runCheckWith (registry : List (String × Json)) (oldText newText : String) : Outcome :=
-  match loadSchemaWith "old" oldText registry none with
+  match loadSchemaReport "old" oldText registry none with
   | .error e => { status := .error, message := e }
   | .ok (old, uo) =>
     let newDepth? : Option Nat :=
-      if uo.isEmpty then
+      if uo.unsupported.isEmpty then
         (finiteCandidates? old).map fun vs =>
           vs.foldl (fun acc v => max acc v.depth) 0
       else none
-    match loadSchemaWith "new" newText registry newDepth? with
+    match loadSchemaReport "new" newText registry newDepth? with
     | .error e => { status := .error, message := e }
     | .ok (new, un) =>
-      if !uo.isEmpty || !un.isEmpty then
+      if !uo.unsupported.isEmpty || !un.unsupported.isEmpty then
         (recursiveOutcome? registry oldText newText uo un).getD (unsupportedResult uo un)
       else
         match check old new with
@@ -276,7 +279,7 @@ def runCheckWith (registry : List (String × Json)) (oldText newText : String) :
 
 /-- The outcome when the offline registry itself exceeds a resource limit. -/
 def registryLimit (unsupported : Array String) : Outcome :=
-  { status := .unknown, unsupportedOld := unsupported, oldLabel := "registry",
+  { status := .unknown, unsupportedOld := unsupported, oldLabel := "registry", reasonCode := some "resource-limit",
     message := "registry exceeds resource limits" }
 
 /-- Run the compatibility check on two standalone schema documents (empty registry). -/
@@ -293,7 +296,7 @@ def Outcome.toJson (o : Outcome) : Json :=
     (if o.status == .unknown then
       [("reasonCode", Json.str (o.reasonCode.getD
         (if o.unsupportedOld.isEmpty && o.unsupportedNew.isEmpty then "inconclusive"
-         else unknownCode (o.unsupportedOld ++ o.unsupportedNew))))]
+         else "unsupported-keyword")))]
      else []) ++
     (match o.counterexample with
      | some j => [("counterexample", j)]

@@ -690,6 +690,41 @@ private def buildResources (rootDoc : Json) (registry : List (String × Json)) :
       { lookupUri := regUri, baseUri := regBaseUri, root := regDoc, resPath := regPath, draft := draftOf regDoc } :: collected
   fromRoot ++ fromReg
 
+inductive UnsupportedCause where
+  | keyword
+  | limit
+  | reference
+  | cycle
+  deriving BEq
+
+/-- Diagnostic metadata stays separate from the public parser state and pointer text. -/
+structure SchemaReport extends ParseState where
+  causes : Array UnsupportedCause := #[]
+
+private abbrev SchemaM := StateT SchemaReport (Except String)
+
+private def report (cause : UnsupportedCause) (path : String) : SchemaM Unit :=
+  modify fun st => { st with
+    unsupported := st.unsupported.push path
+    causes := st.causes.push cause }
+
+-- The scalar and instance parsers only record exponent and nesting limits.
+private instance : MonadLift P SchemaM where
+  monadLift action := fun st => do
+    let (x, next) ← action.run st.toParseState
+    let causes := if next.unsupported.size > st.unsupported.size then st.causes.push .limit else st.causes
+    pure (x, { toParseState := next, causes })
+
+private def parsePattern (path pat : String) : SchemaM (Option Regex) := do
+  match Regex.parseEcma pat with
+  | .ok rx => return some rx
+  | .error .limit =>
+    report .limit s!"{path} (regex exceeds limit)"
+    return none
+  | .error .unsupported =>
+    report .keyword s!"{path} (regex outside verified subset)"
+    return none
+
 /-- Parse a JSON Schema document recursively with resource-scoped `$ref`,
 Draft 2020-12 `$dynamicRef`/`$dynamicAnchor` dynamic scopes, offline registry
 resources, optional instance-depth specialization for productive recursive
@@ -702,15 +737,15 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
     (syntaxOnly : Bool := false)
     (guardTrail : Option (List (String × String)) := none)
     (guardPath : List (String × String) := []) :
-    P Schema := do
+    SchemaM Schema := do
   let st ← get
   if st.budget == 0 then
-    unsupported s!"{path} (schema expansion budget {maxSchemaNodes} exceeded)"
+    report .limit s!"{path} (schema expansion budget {maxSchemaNodes} exceeded)"
     return Schema.top
   set { st with budget := st.budget - 1 }
   match fuel with
   | 0 =>
-    unsupported s!"{path} (schema depth or $ref expansion limit {maxSchemaDepth} exceeded)"
+    report .limit s!"{path} (schema depth or $ref expansion limit {maxSchemaDepth} exceeded)"
     pure Schema.top
   | fuel' + 1 =>
     match j with
@@ -729,7 +764,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
       | none => pure ()
       | some (.str idStr) =>
         if (idStr.splitOn "#").length > 1 then
-          unsupported s!"{path}/$id ($id with URI fragment '{idStr}' not supported)"
+          report .keyword s!"{path}/$id ($id with URI fragment '{idStr}' not supported)"
         else if !skipOwnId then
           curRoot := j
           curBaseUri := resolveUri resourceBaseUri idStr
@@ -747,7 +782,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
       let auditKey (resourcePath fragment : String) (scope : List DynScopeEntry) : String × String :=
         let identity : List (String × String) := (scope.map fun se => (se.resPath, se.baseUri)).eraseDups
         (resourcePath, (Json.arr #[.str fragment, Lean.toJson identity]).compress)
-      let resolveRef (isDynamic : Bool) (kwName : String) (refStr : String) : P (Option Schema) := do
+      let resolveRef (isDynamic : Bool) (kwName : String) (refStr : String) : SchemaM (Option Schema) := do
         let (uriPart, fragOpt) := splitFirstChar refStr '#'
         let frag := fragOpt.getD ""
         let targetResource? : Option ResourceEntry :=
@@ -766,7 +801,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
             | _ => none
         match targetResource? with
         | none =>
-          unsupported s!"{path}/{kwName} (non-local {kwName} '{refStr}')"
+          report .reference s!"{path}/{kwName} (non-local {kwName} '{refStr}')"
           pure none
         | some entry =>
           match percentDecode frag with
@@ -801,16 +836,16 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
               match finalTarget? with
               | none =>
                 if localMatches.isEmpty then
-                  unsupported s!"{path}/{kwName} (unresolved local anchor '{refStr}')"
+                  report .reference s!"{path}/{kwName} (unresolved local anchor '{refStr}')"
                 else
-                  unsupported s!"{path}/{kwName} (ambiguous local anchor '{refStr}')"
+                  report .reference s!"{path}/{kwName} (ambiguous local anchor '{refStr}')"
                 pure none
               | some (se, am, nextScope) =>
                 let visitKey := (se.resPath, s!"#{decoded}")
                 let key := auditKey se.resPath (s!"#{decoded}") nextScope
                 if (if guardTrail.isSome then guardPath.contains key else visiting.contains visitKey) then
                   if guardTrail.all (·.contains key) then
-                    unsupported s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
+                    report .cycle s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
                   pure none
                 else
                   let targetPath := s!"{se.resPath}#{decoded}"
@@ -824,13 +859,13 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
               let key := auditKey entry.resPath (decoded) tScope
               if (if guardTrail.isSome then guardPath.contains key else visiting.contains visitKey) then
                 if guardTrail.all (·.contains key) then
-                  unsupported s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
+                  report .cycle s!"{path}/{kwName} (cyclic {kwName} '{refStr}')"
                 pure none
               else
                 match resolvePointerChecked entry.root decoded with
                 | .notFound => throw s!"{path}/{kwName}: unresolved JSON Pointer '{refStr}'"
                 | .crossedIdBoundary =>
-                  unsupported s!"{path}/{kwName} (crosses nested $id resource boundary '{refStr}')"
+                  report .reference s!"{path}/{kwName} (crosses nested $id resource boundary '{refStr}')"
                   pure none
                 | .found target =>
                   let targetPath := if decoded.isEmpty then entry.resPath else s!"{entry.resPath}{decoded}"
@@ -861,7 +896,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
         | none => pure ()
         | some (.str "#") =>
           if !syntaxOnly then dynRefSchema ← resolveRef false "$recursiveRef" "#"
-        | some (.str _) => unsupported s!"{path}/$recursiveRef (expected '#')"
+        | some (.str _) => report .keyword s!"{path}/$recursiveRef (expected '#')"
         | _ => throw s!"{path}/$recursiveRef: expected a string"
       match if draft == .twenty then kvs.get? "$dynamicRef" else none with
       | none => pure ()
@@ -871,14 +906,14 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
       | some _ => throw s!"{path}/$dynamicRef: expected a string"
 
       -- Same-value recursive descent (does not decrease instance depth).
-      let recSame (subPath : String) (subJ : Json) : P Schema :=
+      let recSame (subPath : String) (subJ : Json) : SchemaM Schema :=
         parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
           false instanceDepth? visiting subPath subJ syntaxOnly guardTrail guardPath
 
       -- Strictly-smaller-child recursive descent (decreases instance depth when specialized;
       -- clears `visiting` on productive depth decrease, and returns `Schema.top` at depth 0
       -- since no JSON value of depth 0 has any object properties or array elements).
-      let recChild (subPath : String) (subJ : Json) : P Schema :=
+      let recChild (subPath : String) (subJ : Json) : SchemaM Schema :=
         if syntaxOnly then
           parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
             false none visiting subPath subJ true
@@ -893,7 +928,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
               false none visiting subPath subJ false (guardTrail.map fun _ => []) guardPath
 
       -- Property-name recursive descent (keys are always strings, i.e. depth 0).
-      let recPropName (subPath : String) (subJ : Json) : P Schema :=
+      let recPropName (subPath : String) (subJ : Json) : SchemaM Schema :=
         if syntaxOnly then
           parseSchemaRec fuel' draft resources curScope curRoot curBaseUri curResPath
             false none visiting subPath subJ true
@@ -948,12 +983,12 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
         if draft != .twenty && ["prefixItems", "$dynamicRef", "$dynamicAnchor"].contains k ||
             draft == .seven && ["dependentRequired", "dependentSchemas", "unevaluatedProperties",
               "unevaluatedItems", "minContains", "maxContains", "$anchor"].contains k then
-          unsupported p
+          report .keyword p
           continue
         match k with
-        | "$recursiveRef" => if draft != .nineteen then unsupported p
+        | "$recursiveRef" => if draft != .nineteen then report .keyword p
         | "$recursiveAnchor" =>
-          if draft != .nineteen then unsupported p
+          if draft != .nineteen then report .keyword p
           else if !(v matches .bool _) then throw s!"{p}: expected a boolean"
         | "$ref" | "$dynamicRef" | "$id" => pure ()
         | "$defs" | "definitions" =>
@@ -972,7 +1007,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
           match v with
           | .str u =>
             if draftOf j != draft || (draft == .twenty && !draft2020.contains u) then
-              unsupported s!"{p} (draft '{u}')"
+              report .keyword s!"{p} (draft '{u}')"
           | _ => throw s!"{p}: expected a string"
         | "type" =>
           types ← parseType p v
@@ -1026,13 +1061,13 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
             hasAtomConstraint := true
           | _ => throw s!"{p}: expected an array of schemas"
         | "additionalItems" =>
-          if draft == .twenty then unsupported p
+          if draft == .twenty then report .keyword p
           else if syntaxOnly || (kvs.get? "items" matches some (.arr _)) then
             extraItems := some (← recChild p v)
         | "items" =>
           match v with
           | .arr xs =>
-            if draft == .twenty then unsupported s!"{p} (draft-07 array items not supported; use prefixItems)"
+            if draft == .twenty then report .keyword s!"{p} (draft-07 array items not supported; use prefixItems)"
             else
               if xs.isEmpty then throw s!"{p}: tuple items must be non-empty"
               let mut slots := #[]
@@ -1111,7 +1146,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
           hasAtomConstraint := true
         | "dependencies" =>
           if draft != .seven then
-            unsupported p
+            report .keyword p
           else
             let .obj ds := v | throw s!"{p}: expected an object"
             for (key, value) in ds.toList do
@@ -1179,9 +1214,9 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
         | "pattern" =>
           match v with
           | .str patStr =>
-            match Regex.parseEcma? patStr with
+            match ← parsePattern p patStr with
             | some rx => extraConstraints := extraConstraints ++ [.pattern rx]
-            | none => unsupported s!"{p} (regex outside verified subset)"
+            | none => pure ()
           | _ => throw s!"{p}: expected a string"
         | "patternProperties" =>
           match v with
@@ -1189,9 +1224,9 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
             let mut out : List (Regex × Schema) := []
             for (pk, pv) in ps.toList do
               let sub ← recChild s!"{p}/{escapeToken pk}" pv
-              match Regex.parseEcma? pk with
+              match ← parsePattern s!"{p}/{escapeToken pk}" pk with
               | some rx => out := out ++ [(rx, sub)]
-              | none => unsupported s!"{p}/{escapeToken pk} (regex outside verified subset)"
+              | none => pure ()
             patPropsList := out
           | _ => throw s!"{p}: expected an object"
         | "unevaluatedProperties" =>
@@ -1200,7 +1235,7 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
           unevalItemsS := some (← recChild p v)
         | other =>
           if !annotationKeywords.contains other && !other.startsWith "x-" then
-            unsupported p
+            report .keyword p
 
       -- Build conditional if `if` is present (`then`/`else` without `if` are no-ops in 2020-12;
       -- `if` without `then`/`else` still evaluates and produces annotations for outer `unevaluated*`).
@@ -1246,14 +1281,8 @@ private def parseSchemaRec (fuel : Nat) (draft : Draft) (resources : List Resour
       pure withUnevalItems
     | _ => throw s!"{path}: schema must be a boolean or an object"
 
-/-- Parse a JSON Schema 2020-12 document with an optional offline URI-to-schema
-registry and optional instance-depth specialization for productive recursive
-references. Runs a full unspecialized syntax preflight (including `$defs` and
-`definitions` children) first so malformed schemas always report an error
-independent of instance depth. Returns the schema together with any unsupported
-keyword paths. -/
-def parseSchemaWith (j : Json) (registry : List (String × Json) := [])
-    (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
+def parseSchemaReport (j : Json) (registry : List (String × Json) := [])
+    (instanceDepth? : Option Nat := none) : Except String (Schema × SchemaReport) := do
   let registry ←
     match normalizeRegistry registry with
     | .ok norm => pure norm
@@ -1266,6 +1295,17 @@ def parseSchemaWith (j : Json) (registry : List (String × Json) := [])
   for (regUri, regDoc) in registry do
     let _ ← (parseSchemaRec maxSchemaDepth (draftOf regDoc) resources [] regDoc regUri s!"reg:{regUri}#" false none [] s!"reg:{regUri}#" regDoc true).run {}
   let (s, st) ← (parseSchemaRec maxSchemaDepth (draftOf j) resources [] j "" "#" false instanceDepth? [] "#" j false).run {}
+  pure (s, st)
+
+/-- Parse a JSON Schema 2020-12 document with an optional offline URI-to-schema
+registry and optional instance-depth specialization for productive recursive
+references. Runs a full unspecialized syntax preflight (including `$defs` and
+`definitions` children) first so malformed schemas always report an error
+independent of instance depth. Returns the schema together with any unsupported
+keyword paths. -/
+def parseSchemaWith (j : Json) (registry : List (String × Json) := [])
+    (instanceDepth? : Option Nat := none) : Except String (Schema × Array String) := do
+  let (s, st) ← parseSchemaReport j registry instanceDepth?
   pure (s, st.unsupported)
 
 /-- Audit static reference cycles using the ordinary parser and its validation and

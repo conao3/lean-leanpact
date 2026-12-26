@@ -705,23 +705,25 @@ private def hexEscape (kind : Char) (cs : List Char) : Option (Char × List Char
   guard (n < 0xdc00 || n > 0xdfff)
   return (Char.ofNat n, rest)
 
-/-- Parse an ECMA-262 regex string into our verified `Regex` AST (with unanchored
-search semantics: wraps unanchored branches in `.*` = `star anyAll`).
-Returns `none` for any syntax or feature outside the verified regular subset
-(backreferences, lookaround, `\b`/`\B` outside classes, mid-pattern anchors,
-`\p{...}`, `\c`, unknown letter/digit escapes, large or deeply
-nested quantifiers exceeding `maxRegexNodes`, etc.), so the caller reports
-`unknown` instead of approximating. -/
-def Regex.parseEcma? (pat : String) : Option Regex := do
+inductive Regex.ParseError where
+  | unsupported
+  | limit
+
+private def supported {α : Type} : Option α → Except Regex.ParseError α
+  | some x => .ok x
+  | none => .error .unsupported
+
+/-- Preserve the distinction between unsupported syntax and expansion limits. -/
+def Regex.parseEcma (pat : String) : Except ParseError Regex := do
   -- Split top-level alternation `|` at paren/bracket depth 0 so `^a$|^b$` works accurately.
-  let branches ← splitTopAlt pat.toList
+  let branches ← supported (splitTopAlt pat.toList)
   let parsed ← branches.mapM parseBranch
   let combined :=
     match parsed with
     | [] => .eps
     | b :: bs => bs.foldl Regex.mkAlt b
-  if combined.size > maxRegexNodes then none
-  else some combined
+  if combined.size > maxRegexNodes then .error .limit
+  else .ok combined
 where
   splitTopAlt (cs : List Char) : Option (List (List Char)) :=
     go cs 0 false [] []
@@ -746,7 +748,7 @@ where
     | c :: rest, depth, inCls, cur, acc =>
       go rest depth inCls (c :: cur) acc
 
-  parseBranch (cs : List Char) : Option Regex := do
+  parseBranch (cs : List Char) : Except ParseError Regex := do
     let (ancStart, rest1) :=
       match cs with
       | '^' :: tl => (true, tl)
@@ -759,66 +761,67 @@ where
         if bsCount % 2 == 0 then (true, revTl.reverse) else (false, rest1)
       | _ => (false, rest1)
     let (core, rem) ← parseAlt (body.length * 4 + 16) body
-    if !rem.isEmpty then none
+    if !rem.isEmpty then .error .unsupported
     let withEnd := if ancEnd then core else Regex.mkSeq core (.star .anyAll)
     let withBoth := if ancStart then withEnd else Regex.mkSeq (.star .anyAll) withEnd
-    some withBoth
+    .ok withBoth
 
-  parseAlt : Nat → List Char → Option (Regex × List Char)
-    | 0, _ => none
+  parseAlt : Nat → List Char → Except ParseError (Regex × List Char)
+    | 0, _ => .error .unsupported
     | fuel + 1, cs => do
       let (first, rest) ← parseSeq fuel cs
       match rest with
       | '|' :: tl =>
         let (second, rest2) ← parseAlt fuel tl
-        some (Regex.mkAlt first second, rest2)
-      | _ => some (first, rest)
+        .ok (Regex.mkAlt first second, rest2)
+      | _ => .ok (first, rest)
 
-  parseSeq : Nat → List Char → Option (Regex × List Char)
-    | 0, _ => none
+  parseSeq : Nat → List Char → Except ParseError (Regex × List Char)
+    | 0, _ => .error .unsupported
     | fuel + 1, cs =>
       match cs with
-      | [] => some (.eps, [])
-      | ')' :: _ | '|' :: _ => some (.eps, cs)
+      | [] => .ok (.eps, [])
+      | ')' :: _ | '|' :: _ => .ok (.eps, cs)
       | _ => do
         let (atom, rest1) ← parseQuant fuel cs
         let (tail, rest2) ← parseSeq fuel rest1
-        some (Regex.mkSeq atom tail, rest2)
+        .ok (Regex.mkSeq atom tail, rest2)
 
-  parseQuant : Nat → List Char → Option (Regex × List Char)
-    | 0, _ => none
+  parseQuant : Nat → List Char → Except ParseError (Regex × List Char)
+    | 0, _ => .error .unsupported
     | fuel + 1, cs => do
       let (atom, rest) ← parseAtom fuel cs
       let sz := atom.size
-      if sz > maxRegexNodes then none
+      if sz > maxRegexNodes then .error .limit
       else
         match rest with
-        | '*' :: '?' :: tl => some (.star atom, tl) -- non-greedy has same language membership
-        | '*' :: tl => some (.star atom, tl)
+        | '*' :: '?' :: tl => .ok (.star atom, tl) -- non-greedy has same language membership
+        | '*' :: tl => .ok (.star atom, tl)
         | '+' :: '?' :: tl =>
-          if 2 * sz + 2 > maxRegexNodes then none
-          else some (Regex.mkSeq atom (.star atom), tl)
+          if 2 * sz + 2 > maxRegexNodes then .error .limit
+          else .ok (Regex.mkSeq atom (.star atom), tl)
         | '+' :: tl =>
-          if 2 * sz + 2 > maxRegexNodes then none
-          else some (Regex.mkSeq atom (.star atom), tl)
-        | '?' :: '?' :: tl => some (Regex.mkAlt .eps atom, tl)
-        | '?' :: tl => some (Regex.mkAlt .eps atom, tl)
+          if 2 * sz + 2 > maxRegexNodes then .error .limit
+          else .ok (Regex.mkSeq atom (.star atom), tl)
+        | '?' :: '?' :: tl => .ok (Regex.mkAlt .eps atom, tl)
+        | '?' :: tl => .ok (Regex.mkAlt .eps atom, tl)
         | '{' :: tl =>
-          let (lo, hi?, afterBrace) ← parseBraceQuant tl
-          if lo > maxQuantifierRepeat then none
+          let (lo, hi?, afterBrace) ← supported (parseBraceQuant tl)
+          if lo > maxQuantifierRepeat then .error .limit
           else
             let afterLazy := match afterBrace with | '?' :: r => r | r => r
             match hi? with
             | none =>
               -- `{lo,}`
-              if (lo + 1) * (sz + 1) + 2 > maxRegexNodes then none
-              else some (Regex.mkSeq (atom.repeatN lo) (.star atom), afterLazy)
+              if (lo + 1) * (sz + 1) + 2 > maxRegexNodes then .error .limit
+              else .ok (Regex.mkSeq (atom.repeatN lo) (.star atom), afterLazy)
             | some hi =>
-              if hi < lo || hi > maxQuantifierRepeat then none
-              else if hi * (sz + 2) + 2 > maxRegexNodes then none
+              if hi < lo then .error .unsupported
+              else if hi > maxQuantifierRepeat then .error .limit
+              else if hi * (sz + 2) + 2 > maxRegexNodes then .error .limit
               else
-                some (Regex.mkSeq (atom.repeatN lo) (atom.repeatUpTo (hi - lo)), afterLazy)
-        | _ => some (atom, rest)
+                .ok (Regex.mkSeq (atom.repeatN lo) (atom.repeatUpTo (hi - lo)), afterLazy)
+        | _ => .ok (atom, rest)
 
   parseDigits (cs : List Char) : Option (Nat × List Char) :=
     let ds := cs.takeWhile (fun c => '0' ≤ c && c ≤ '9')
@@ -840,34 +843,34 @@ where
       | _ => none
     | _ => none
 
-  parseAtom : Nat → List Char → Option (Regex × List Char)
-    | 0, _ => none
+  parseAtom : Nat → List Char → Except ParseError (Regex × List Char)
+    | 0, _ => .error .unsupported
     | fuel + 1, cs =>
       match cs with
-      | [] => none
+      | [] => .error .unsupported
       | '^' :: _ | '$' :: _ | '*' :: _ | '+' :: _ | '?' :: _
-      | ')' :: _ | '|' :: _ | '{' :: _ | '}' :: _ | ']' :: _ => none
-      | '.' :: rest => some (.anyDot, rest)
+      | ')' :: _ | '|' :: _ | '{' :: _ | '}' :: _ | ']' :: _ => .error .unsupported
+      | '.' :: rest => .ok (.anyDot, rest)
       | '(' :: '?' :: ':' :: rest =>
         -- Non-capturing group `(?:...)`
         do
           let (inner, rem) ← parseAlt fuel rest
           match rem with
-          | ')' :: after => some (inner, after)
-          | _ => none
+          | ')' :: after => .ok (inner, after)
+          | _ => .error .unsupported
       | '(' :: '?' :: _ =>
         -- Lookaround / named groups / flags: conservatively unsupported
-        none
+        .error .unsupported
       | '(' :: rest =>
         do
           let (inner, rem) ← parseAlt fuel rest
           match rem with
-          | ')' :: after => some (inner, after)
-          | _ => none
-      | '[' :: rest => parseCharClass rest
-      | '\\' :: c :: rest => parseEscape c rest
-      | '\\' :: [] => none
-      | c :: rest => some (.char c, rest)
+          | ')' :: after => .ok (inner, after)
+          | _ => .error .unsupported
+      | '[' :: rest => supported (parseCharClass rest)
+      | '\\' :: c :: rest => supported (parseEscape c rest)
+      | '\\' :: [] => .error .unsupported
+      | c :: rest => .ok (.char c, rest)
 
   parseUnicodeProp (cs : List Char) : Option (List (Char × Char) × List Char) :=
     match cs with
@@ -971,5 +974,15 @@ where
           else none
         | none => none
       | _, _ => parseClassBody fuel r1 (rs1.reverse ++ acc)
+
+/-- Parse an ECMA-262 regex string into our verified `Regex` AST (with unanchored
+search semantics: wraps unanchored branches in `.*` = `star anyAll`).
+Returns `none` for any syntax or feature outside the verified regular subset
+(backreferences, lookaround, `\b`/`\B` outside classes, mid-pattern anchors,
+`\p{...}`, `\c`, unknown letter/digit escapes, large or deeply
+nested quantifiers exceeding `maxRegexNodes`, etc.), so the caller reports
+`unknown` instead of approximating. -/
+def Regex.parseEcma? (pat : String) : Option Regex :=
+  (parseEcma pat).toOption
 
 end Leanpact

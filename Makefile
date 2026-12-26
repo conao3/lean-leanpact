@@ -37,7 +37,8 @@ browser-test: build
 
 # The page in site/. The committed Wasm engine must match native Lean.
 .PHONY: engine-check
-engine-check: build
+engine-check:
+	lake build Leanpact.Diff --wfail
 	node site/engine/check.mjs site/src/engine/engine.mjs
 
 .PHONY: site-check

@@ -24,6 +24,14 @@ def doc(request=None, response=None):
             "paths": {"/pets": {"post": op}}}
 
 
+def json_equal(a, b):
+    if isinstance(a, dict):
+        return isinstance(b, dict) and a.keys() == b.keys() and all(json_equal(a[k], b[k]) for k in a)
+    if isinstance(a, list):
+        return isinstance(b, list) and len(a) == len(b) and all(json_equal(x, y) for x, y in zip(a, b))
+    return isinstance(a, bool) == isinstance(b, bool) and a == b
+
+
 def check(old, new, status, witness=None, counts=None):
     global COUNT
     with tempfile.TemporaryDirectory() as tmp:
@@ -40,7 +48,7 @@ def check(old, new, status, witness=None, counts=None):
         assert result["operationCounts"] == {"old": counts[0], "new": counts[1]}, result
     if witness:
         direction, expected = witness
-        assert any(f["direction"] == direction and "counterexample" in f and f["counterexample"] == expected
+        assert any(f["direction"] == direction and "counterexample" in f and json_equal(f["counterexample"], expected)
                    for f in result["findings"]), result
     COUNT += 1
     return result
@@ -348,6 +356,9 @@ def check_extensions():
 
 
 def main():
+    assert json_equal({"values": [0, True]}, {"values": [0.0, True]})
+    assert not json_equal(False, 0)
+    assert not json_equal({"values": [True]}, {"values": [1]})
     pos, zero = ({"type": "integer", "minimum": x} for x in (1, 0))
     check(doc(pos, zero), doc(zero, pos), "compatible", counts=(1, 1))
     check(doc(zero), doc(pos), "incompatible", ("request", 0))

@@ -694,7 +694,7 @@ def main : IO UInt32 := do
   let mut failed := 0
   for c in cases do
     unless ← runCase c do failed := failed + 1
-  unless ← runRegistryChecks do failed := failed + 1
-  unless ← runConstructorChecks do failed := failed + 1
+  let registryOk ← runRegistryChecks
+  let constructorsOk ← runConstructorChecks
   IO.println s!"{cases.length - failed}/{cases.length} cases passed"
-  pure (if failed = 0 then 0 else 1)
+  pure (if failed == 0 && registryOk && constructorsOk then 0 else 1)

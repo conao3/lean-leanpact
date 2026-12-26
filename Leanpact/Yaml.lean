@@ -291,6 +291,7 @@ private def block (lines : Array Line) (i : Nat) (fuel : Nat := 97) : Except Str
     let mut j := i
     let mut items := #[]
     let mut pairs : List (String × Json) := []
+    let mut keys : Std.HashSet String := {}
     while j < lines.size do
       let line := lines[j]!
       if line.indent < base then break
@@ -332,7 +333,9 @@ private def block (lines : Array Line) (i : Nat) (fuel : Nat := 97) : Except Str
           if next.indent > base then
             let (child, stop) ← block lines j fuel'
             v := child; j := stop
-        pairs ← addPair line.row pairs k v
+        if keys.contains k then err line.row s!"duplicate key '{k}'"
+        keys := keys.insert k
+        pairs := (k, v) :: pairs
     return (if seq then Json.arr items else Json.mkObj pairs, j)
 
 /-- Parse the supported block subset; rejected syntax must not yield a verdict. -/
