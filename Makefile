@@ -15,6 +15,7 @@ test: build
 .PHONY: cli-test
 cli-test: build
 	python3 -I scripts/check_cli.py $(BIN)
+	python3 -I scripts/check_gate.py $(BIN)
 	python3 -I scripts/check_core.py $(BIN)
 	python3 -I scripts/check_changes.py $(BIN)
 	python3 -I scripts/check_diff.py $(BIN)

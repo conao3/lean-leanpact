@@ -365,7 +365,7 @@ def check_errors(binary):
         if code != want:
             fail(f"args {shown}: exit {code}, expected {want}")
         if args in (("--help",), ("check", "--help"), ("openapi", "-h")):
-            if "openapi compares" not in stdout_case or "(check, diff, validate; no network)" not in stdout_case:
+            if "openapi compares" not in stdout_case or "(check, gate, diff, validate; no network)" not in stdout_case:
                 fail(f"help output missing openapi or --registry scope: {stdout_case!r}")
 
     # P-02: Unknown command text & --json output

@@ -1,0 +1,46 @@
+name: Leanpact schema gate
+description: Check backward compatibility and upload a verified counterexample on breakage.
+inputs:
+  old:
+    description: Old JSON Schema path
+    required: true
+  new:
+    description: New JSON Schema path
+    required: true
+  leanpact:
+    description: Path to a gate-capable Leanpact executable
+    default: leanpact
+  verify-cmd:
+    description: Trusted shell command reading a JSON payload on stdin
+    default: ''
+  artifact-name:
+    description: Unique artifact name for this invocation
+    default: leanpact-counterexample
+outputs:
+  result:
+    description: compatible, incompatible, unknown or error
+    value: ${{ steps.gate.outputs.result }}
+  summary:
+    description: Markdown job summary
+    value: ${{ steps.gate.outputs.summary }}
+  artifact-id:
+    description: Uploaded counterexample report ID, if any
+    value: ${{ steps.upload.outputs.artifact-id }}
+runs:
+  using: composite
+  steps:
+    - id: gate
+      shell: bash
+      env:
+        OLD_SCHEMA: ${{ inputs.old }}
+        NEW_SCHEMA: ${{ inputs.new }}
+        LEANPACT: ${{ inputs.leanpact }}
+        VERIFY_CMD: ${{ inputs.verify-cmd }}
+      run: python3 -I "$GITHUB_ACTION_PATH/gate.py"
+    - id: upload
+      if: ${{ !cancelled() && steps.gate.outputs.report != '' }}
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+      with:
+        name: ${{ inputs.artifact-name }}
+        path: ${{ steps.gate.outputs.report }}
+        if-no-files-found: error

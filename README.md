@@ -261,6 +261,66 @@ counterexample was returned:
 | `witness-serialization` | A candidate counterexample could not be printed or failed round-trip JSON re-parsing and re-validation |
 | `inconclusive` | Both schemas translated into the verified model, but bounded search neither proved inclusion nor found a counterexample |
 
+## Schema gate
+
+Export the old and new contracts as JSON Schema from leandantic,
+clojure-clantic, python-cydantic or lean-leanbolt. The exporters can differ.
+`gate` uses the same old-to-new inclusion proof, witness checks, offline
+`--registry` support and [schema subset](#supported-subset) as `check`.
+Only a proof of compatibility passes the gate.
+
+```sh
+leanpact gate --json --verify-cmd 'python3 examples/decode_new.py' old.json new.json
+```
+
+When a counterexample exists, Leanpact runs the optional trusted command
+once via `sh -c`. The decoder reads one JSON value followed by a newline
+and EOF on standard input. Its stdout and stderr are discarded. Reserve
+exit 1 for a decoding rejection and map unexpected failures to exit 2 or
+higher. The [example adapter](examples/decode_new.py) tests the newly
+required email field on payloads accepted by [user-v1](examples/user-v1.json).
+
+| Decoder exit | JSON `decoder.result` | Gate exit |
+| --- | --- | --- |
+| 0 | `accepted` | 1 |
+| 1 | `rejected` | 1 |
+| Other | `error` | 3 |
+
+The report includes `decoder.exitCode` when the command completes and
+retains `counterexample` even on decoder failure. A rejection confirms
+the behavior of that decoder on this payload. Acceptance leaves the
+schema incompatibility intact. Without a witness the decoder is skipped
+and the standard `check` exit codes apply.
+
+### Composite GitHub Action
+
+Use [actions/schema-gate](actions/schema-gate/action.yml) on a runner
+with Bash, Python 3 and a gate-capable `leanpact` on PATH or supplied
+via the `leanpact` input. For example, in a checkout of this repository
+with the pinned Lean toolchain installed, run these job steps.
+
+```yaml
+- run: lake build leanpact
+- uses: ./actions/schema-gate
+  with:
+    leanpact: .lake/build/bin/leanpact
+    old: examples/user-v1.json
+    new: examples/user-v2-required-email.json
+    verify-cmd: python3 examples/decode_new.py
+```
+
+For other repositories use
+`conao3/lean-leanpact/actions/schema-gate@<commit-sha>`. Omit
+`verify-cmd` for schema-only checks. Only run trusted decoder code and
+commands. Set a job timeout appropriate for the decoder.
+
+The action writes a Markdown job summary and exposes `summary`, `result`
+and `artifact-id` outputs. A nonzero gate exit fails the step. When a
+witness exists, the `leanpact-counterexample` artifact contains the full
+JSON report in `counterexample.json`. Read its `counterexample` field
+to replay the payload. Use distinct `artifact-name` inputs for multiple
+gates in a workflow run.
+
 ## Supported subset
 
 Schemas default to Draft 2020-12. Set `$schema` to
