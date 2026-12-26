@@ -63,6 +63,30 @@
   },
   {
     "schema": {
+      "$schema": "https://json-schema.org/draft/2019-09/schema",
+      "$id": "https://example.org/outer",
+      "$recursiveAnchor": true,
+      "$ref": "mid",
+      "required": ["label"],
+      "$defs": {
+        "mid": {"$id": "mid", "$ref": "inner"},
+        "inner": {
+          "$id": "inner",
+          "$recursiveAnchor": true,
+          "properties": {"child": {"$recursiveRef": "#"}}
+        }
+      }
+    },
+    "resolvedSchema": {
+      "$schema": "https://json-schema.org/draft/2019-09/schema",
+      "required": ["label"],
+      "properties": {"child": {"$ref": "#"}}
+    },
+    "valid": [{"label": 1, "child": {"label": 2}}],
+    "invalid": [{"label": 1, "child": {}}]
+  },
+  {
+    "schema": {
       "patternProperties": {"^\\x61$": {"pattern": "^[\\x41-\\u005A]+\\u03c0$"}},
       "unevaluatedProperties": false
     },

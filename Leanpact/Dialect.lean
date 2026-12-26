@@ -94,17 +94,23 @@ theorem withReferences_iff (seven ref recursive siblings v) :
   · rw [combine]
     simp_all [List.mem_append, or_imp, forall_and]
 
-/-- Starting at the static target of a recursive reference, extend through
-consecutive anchored resources, nearest enclosing resource first. -/
+/-- For an anchored static target, use the outermost anchored resource.
+The enclosing resources are listed nearest first (2019-09 Core 8.2.4.2.2). -/
 def recursiveTarget (anchored : α → Bool) (root : α) (outer : List α) : α :=
-  if anchored root then ((outer.takeWhile anchored).getLast?).getD root else root
+  if anchored root then (outer.filter anchored).getLast?.getD root else root
 
-/-- A recursive reference stops at the first unanchored resource. -/
+/-- An unanchored static target disables dynamic resolution. -/
+theorem recursiveTarget_static (anchored : α → Bool) (root : α) (outer : List α)
+    (h : anchored root = false) : recursiveTarget anchored root outer = root := by
+  simp [recursiveTarget, h]
+
+/-- Skip unanchored enclosing resources while retaining the last anchored target. -/
 theorem recursiveTarget_step (anchored : α → Bool) (root next : α) (outer : List α) :
     recursiveTarget anchored root (next :: outer) =
-      if anchored root && anchored next then recursiveTarget anchored next outer else root := by
+      if anchored root && anchored next then recursiveTarget anchored next outer
+      else recursiveTarget anchored root outer := by
   cases hr : anchored root <;> cases hn : anchored next <;>
-    simp [recursiveTarget, hr, hn, List.takeWhile] <;>
-    cases outer.takeWhile anchored <;> simp [List.getLast?_eq_some_getLast]
+    simp [recursiveTarget, hr, hn, -List.getLast?_filter] <;>
+    cases outer.filter anchored <;> simp [List.getLast?_eq_some_getLast]
 
 end Leanpact.Dialect

@@ -158,5 +158,6 @@ import Leanpact.Examples
 #print axioms Leanpact.structuralEq_eq
 #print axioms Leanpact.unevaluatedSub_sound
 #print axioms Leanpact.Dialect.lower_iff
+#print axioms Leanpact.Dialect.recursiveTarget_static
 #print axioms Leanpact.Dialect.recursiveTarget_step
 #print axioms Leanpact.Dialect.withReferences_iff

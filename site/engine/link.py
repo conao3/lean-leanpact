@@ -118,6 +118,8 @@ subprocess.run(
         "-sEXPORT_ES6=1",
         "-sENVIRONMENT=web,worker,node",
         "-sALLOW_MEMORY_GROWTH=1",
+        # Chromium rejects resizable buffers when TextDecoder decodes the ccall result.
+        "-sGROWABLE_ARRAYBUFFERS=0",
         "-sSTACK_SIZE=4MB",
         "-sINITIAL_MEMORY=16MB",
         "-sMAXIMUM_MEMORY=268435456",

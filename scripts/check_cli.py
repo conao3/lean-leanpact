@@ -628,10 +628,19 @@ def check_dialects(binary):
             schema = fixture["schema"]
             new.write_text(json.dumps(schema))
             validator = validator_for(schema)(schema)
+            # referencing 0.37 stops at an unanchored intermediate resource.
+            # Also check the explicit target required by 2019-09 Core 8.2.4.2.2.
+            resolved = fixture.get("resolvedSchema")
+            explicit = validator_for(resolved)(resolved) if resolved is not None else None
             for outcome, want in (("valid", 0), ("invalid", 1)):
                 for value in fixture[outcome]:
+                    if explicit is not None and explicit.is_valid(value) != (want == 0):
+                        fail(f"invalid explicit reference expectation: {resolved} {value}")
                     if validator.is_valid(value) != (want == 0):
-                        fail(f"invalid fixture expectation: {schema} {value}")
+                        if explicit is not None and outcome == "invalid":
+                            print(f"Python accepts {value} across an anchor gap, explicit $ref rejects it")
+                        else:
+                            fail(f"invalid fixture expectation: {schema} {value}")
                     for command, doc in (("validate", value), ("check", {"const": value})):
                         old.write_text(json.dumps(doc))
                         paths = (new, old) if command == "validate" else (old, new)

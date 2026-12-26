@@ -270,8 +270,10 @@ Each document uses its own dialect, so comparisons can span drafts.
 
 * Draft-07 `definitions` and 2019-09 `$defs` retain their original pointer paths.
   Draft-07 `$ref` ignores siblings. In 2019-09 siblings apply alongside the
-  referenced schema, and `"$recursiveRef": "#"` follows the chain of enclosing
-  resources with `"$recursiveAnchor": true`. The guarded recursion limits below apply.
+  referenced schema. If the static target of `"$recursiveRef": "#"` has
+  `"$recursiveAnchor": true`, the reference selects the outermost resource
+  with that anchor in the dynamic scope, skipping unanchored resources.
+  Otherwise it keeps the static target. The guarded recursion limits below apply.
 * Both older drafts translate tuple `items` into `prefixItems` and apply
   `additionalItems` to the tail. Without a tuple, `additionalItems` has no effect.
   Draft-07 `dependencies` splits into `dependentRequired` for string arrays and
