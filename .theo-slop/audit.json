@@ -1,0 +1,54 @@
+{
+  "base": "c1c1e4fffe26b016a37860acfa495541094ac951",
+  "stage": 1,
+  "disposition": "Evidence only. Pending independent verification.",
+  "findings": [
+    {
+      "id": "F1",
+      "category": "CLI diagnostic",
+      "severity": "medium",
+      "locations": ["Leanpact/Cli.lean:180-193", "Leanpact/Json.lean:1201-1203", "README.md:253-262"],
+      "method": "Native check --json OLD NEW with OLD containing true",
+      "inputs": [{"limit foo":1},{"resource boundary":1},{"custom":1}],
+      "observed": "All exit 2. In order the reason codes are resource-limit, reference and unsupported-keyword. The messages also change.",
+      "expected": "All three are unsupported-keyword. No budget or reference is involved.",
+      "cause": "unknownCode searches the entire rendered path for substrings including limit followed by space and resource boundary.",
+      "verification": "Rename only the key. Check the reason and message alongside the unchanged unknown verdict. Carry the reason separately from the pointer."
+    },
+    {
+      "id": "F2",
+      "category": "CLI diagnostic",
+      "severity": "medium",
+      "locations": ["Leanpact/Regex.lean:674", "Leanpact/Regex.lean:808", "Leanpact/Json.lean:1184", "README.md:260", "Tests.lean:463"],
+      "method": "Native check --json OLD NEW with OLD containing true",
+      "inputs": [{"pattern":"a{65}"},{"pattern":"(?=a)"}],
+      "observed": "Both exit 2 with unsupported-keyword and #/pattern (regex outside verified subset).",
+      "expected": "The documented quantifier limit yields resource-limit for the first. Unsupported lookahead yields unsupported-keyword for the second.",
+      "cause": "The parser returns none for both resource exhaustion and unsupported syntax, before the CLI classifies the error.",
+      "verification": "Distinguish a repeat count over 64 from unsupported syntax in the parser result. Assert reasonCode in addition to status."
+    },
+    {
+      "id": "F3",
+      "category": "test reporting",
+      "severity": "low",
+      "locations": ["Tests.lean:693-700"],
+      "method": "Static control flow, hypothetical auxiliary failure",
+      "observed": "If all 162 named cases pass and only runConstructorChecks fails, main prints 161/162 cases passed and exits 1.",
+      "expected": "162/162 named cases passed, a separate failed constructor group and exit 1.",
+      "cause": "The numerator subtracts failures from two auxiliary groups absent from cases.length.",
+      "verification": "Force only one auxiliary return to false in an isolated test. Separate case counts from overall success."
+    },
+    {
+      "id": "F4",
+      "category": "weak test assertion",
+      "severity": "medium",
+      "locations": ["scripts/check_openapi.py:41-44", "scripts/check_openapi.py:351-354"],
+      "method": "Executed the unmodified check function extracted via Python ast with subprocess.run mocked to return exit 1 and the supplied stdout object.",
+      "stdout": {"result":"incompatible","findings":[{"direction":"request","counterexample":false}]},
+      "observed": "check({}, {}, 'incompatible', ('request', 0)) passed and incremented COUNT.",
+      "expected": "Reject false when the expected witness is numeric zero. A boolean fails the old integer request schema at line 353.",
+      "cause": "Python equality treats False as equal to 0.",
+      "verification": "Compare JSON types recursively, distinguishing booleans from numbers while preserving numeric equality. Retain the direction assertion."
+    }
+  ]
+}

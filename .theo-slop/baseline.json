@@ -1,0 +1,90 @@
+{
+  "base": "c1c1e4fffe26b016a37860acfa495541094ac951",
+  "platform": "Linux-6.18.64-x86_64-with-glibc2.41",
+  "lean": "Lean (version 4.35.0, x86_64-unknown-linux-gnu, commit eb6cafb7290e8bd5f2937522d8d804f58f02bafc, Release)",
+  "cpu_quota": "400000 100000",
+  "build": "lake build --wfail",
+  "command": ".lake/build/bin/leanpact_test",
+  "method": "Sequential fresh processes, perf_counter_ns around subprocess.run including output capture. No warmup or build in timings.",
+  "named_cases_per_run": 162,
+  "auxiliary_groups_per_run": {
+    "runRegistryChecks": 9,
+    "runConstructorChecks": 9
+  },
+  "excluded": "Compile-time guards and examples. Auxiliary counts denote input scenarios outside the printed denominator.",
+  "runs": [
+    {
+      "run": 1,
+      "wall_ns": 83569610,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 2,
+      "wall_ns": 73617076,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 3,
+      "wall_ns": 76394320,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 4,
+      "wall_ns": 79293876,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 5,
+      "wall_ns": 68787208,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 6,
+      "wall_ns": 73891339,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 7,
+      "wall_ns": 72884420,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 8,
+      "wall_ns": 70241767,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 9,
+      "wall_ns": 76419477,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    },
+    {
+      "run": 10,
+      "wall_ns": 79371863,
+      "exit": 0,
+      "stdout": "162/162 cases passed",
+      "stderr": ""
+    }
+  ],
+  "median_wall_ns": 75142829.5,
+  "failures": 0,
+  "observed_flakes": 0
+}

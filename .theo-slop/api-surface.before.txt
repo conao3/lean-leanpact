@@ -1,0 +1,1089 @@
+leanpact 0.2.1 at c1c1e4fffe26b016a37860acfa495541094ac951
+Lean 4.35.0. Explicit public declarations grouped by source module.
+440 definitions, theorems, abbreviations and data types via #check or #print,
+plus #synth for both explicit instances. Generated helpers omitted.
+Leanpact.Core exports the verified core. Leanpact adds front ends.
+Leanpact.Examples requires a separate import.
+
+[Leanpact/Basic.lean]
+inductive Leanpact.JVal : Type
+number of parameters: 0
+constructors:
+Leanpact.JVal.null : Leanpact.JVal
+Leanpact.JVal.bool : Bool → Leanpact.JVal
+Leanpact.JVal.num : Rat → Leanpact.JVal
+Leanpact.JVal.str : String → Leanpact.JVal
+Leanpact.JVal.arr : List Leanpact.JVal → Leanpact.JVal
+Leanpact.JVal.obj : List (String × Leanpact.JVal) → Leanpact.JVal
+inductive Leanpact.Prim : Type
+number of parameters: 0
+constructors:
+Leanpact.Prim.null : Leanpact.Prim
+Leanpact.Prim.bool : Bool → Leanpact.Prim
+Leanpact.Prim.num : Rat → Leanpact.Prim
+Leanpact.Prim.str : String → Leanpact.Prim
+Leanpact.Prim.toJVal : Leanpact.Prim → Leanpact.JVal
+Leanpact.noDupKeys : List String → Bool
+Leanpact.JVal.uniqueKeys : Leanpact.JVal → Bool
+Leanpact.JVal.uniqueKeysList : List Leanpact.JVal → Bool
+Leanpact.JVal.uniqueKeysMembers : List (String × Leanpact.JVal) → Bool
+Leanpact.JVal.depth : Leanpact.JVal → Nat
+Leanpact.JVal.depthList : List Leanpact.JVal → Nat
+Leanpact.JVal.depthMembers : List (String × Leanpact.JVal) → Nat
+Leanpact.JVal.jsonEq : Leanpact.JVal → Leanpact.JVal → Prop
+Leanpact.JVal.jsonEqList : List Leanpact.JVal → List Leanpact.JVal → Prop
+Leanpact.JVal.jsonEqObjSub : List (String × Leanpact.JVal) → List (String × Leanpact.JVal) → Prop
+Leanpact.JVal.jsonEqObjHas : String → Leanpact.JVal → List (String × Leanpact.JVal) → Prop
+inductive Leanpact.Kind : Type
+number of parameters: 0
+constructors:
+Leanpact.Kind.null : Leanpact.Kind
+Leanpact.Kind.bool : Leanpact.Kind
+Leanpact.Kind.int : Leanpact.Kind
+Leanpact.Kind.frac : Leanpact.Kind
+Leanpact.Kind.str : Leanpact.Kind
+Leanpact.Kind.arr : Leanpact.Kind
+Leanpact.Kind.obj : Leanpact.Kind
+Leanpact.JVal.kind : Leanpact.JVal → Leanpact.Kind
+structure Leanpact.Kinds : Type
+number of parameters: 0
+fields:
+  Leanpact.Kinds.null : Bool :=
+    true
+  Leanpact.Kinds.bool : Bool :=
+    true
+  Leanpact.Kinds.int : Bool :=
+    true
+  Leanpact.Kinds.frac : Bool :=
+    true
+  Leanpact.Kinds.str : Bool :=
+    true
+  Leanpact.Kinds.arr : Bool :=
+    true
+  Leanpact.Kinds.obj : Bool :=
+    true
+constructor:
+  Leanpact.Kinds.mk (null bool int frac str arr obj : Bool) : Leanpact.Kinds
+Leanpact.Kinds.none : Leanpact.Kinds
+Leanpact.Kinds.allows (t : Leanpact.Kinds) : Leanpact.Kind → Bool
+structure Leanpact.Bound : Type
+number of parameters: 0
+fields:
+  Leanpact.Bound.val : Rat
+  Leanpact.Bound.excl : Bool
+constructor:
+  Leanpact.Bound.mk (val : Rat) (excl : Bool) : Leanpact.Bound
+structure Leanpact.Scalar : Type
+number of parameters: 0
+fields:
+  Leanpact.Scalar.types : Leanpact.Kinds :=
+    { }
+  Leanpact.Scalar.lower : Option Leanpact.Bound :=
+    none
+  Leanpact.Scalar.upper : Option Leanpact.Bound :=
+    none
+  Leanpact.Scalar.minLength : Option Nat :=
+    none
+  Leanpact.Scalar.maxLength : Option Nat :=
+    none
+  Leanpact.Scalar.minItems : Option Nat :=
+    none
+  Leanpact.Scalar.maxItems : Option Nat :=
+    none
+  Leanpact.Scalar.enum : Option (List Leanpact.Prim) :=
+    none
+constructor:
+  Leanpact.Scalar.mk (types : Leanpact.Kinds) (lower upper : Option Leanpact.Bound)
+    (minLength maxLength minItems maxItems : Option Nat) (enum : Option (List Leanpact.Prim)) : Leanpact.Scalar
+Leanpact.Scalar.top : Leanpact.Scalar
+Leanpact.Scalar.bot : Leanpact.Scalar
+inductive Leanpact.Schema : Type
+number of parameters: 0
+constructors:
+Leanpact.Schema.atom : Leanpact.Scalar →
+  Option Rat →
+    Option (List Leanpact.JVal) →
+      List Leanpact.Schema →
+        Option Leanpact.Schema →
+          Bool →
+            Option (Leanpact.Schema × Nat × Option Nat) →
+              List (String × Leanpact.Schema) →
+                List String →
+                  Option Leanpact.Schema →
+                    Option Nat →
+                      Option Nat →
+                        Option Leanpact.Schema →
+                          List (String × List String) → List (String × Leanpact.Schema) → Leanpact.Schema
+Leanpact.Schema.allOf : List Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.anyOf : List Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.oneOf : List Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.not : Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.cond : Leanpact.Schema → Option Leanpact.Schema → Option Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.pattern : Leanpact.Regex → Leanpact.Schema
+Leanpact.Schema.patProps : List (Leanpact.Regex × Leanpact.Schema) →
+  List String → Option Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.unevalProps : Leanpact.Schema → Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.unevalItems : Leanpact.Schema → Leanpact.Schema → Leanpact.Schema
+Leanpact.Schema.mkAtom (base : Leanpact.Scalar := { }) (multipleOf : Option Rat := none)
+  (enumAny : Option (List Leanpact.JVal) := none) (prefixItems : List Leanpact.Schema := [])
+  (items : Option Leanpact.Schema := none) (uniqueItems : Bool := false)
+  (contains : Option (Leanpact.Schema × Nat × Option Nat) := none) (props : List (String × Leanpact.Schema) := [])
+  (required : List String := []) (additional : Option Leanpact.Schema := none) (minProps maxProps : Option Nat := none)
+  (propNames : Option Leanpact.Schema := none) (depRequired : List (String × List String) := [])
+  (depSchemas : List (String × Leanpact.Schema) := []) : Leanpact.Schema
+Leanpact.Schema.top : Leanpact.Schema
+Leanpact.Schema.bot : Leanpact.Schema
+Leanpact.instInhabitedSchema
+structure Leanpact.FlatSchema : Type
+number of parameters: 0
+fields:
+  Leanpact.FlatSchema.base : Leanpact.Scalar :=
+    { }
+  Leanpact.FlatSchema.props : List (String × Leanpact.Scalar) :=
+    []
+  Leanpact.FlatSchema.required : List String :=
+    []
+  Leanpact.FlatSchema.additional : Leanpact.Scalar :=
+    { }
+constructor:
+  Leanpact.FlatSchema.mk (base : Leanpact.Scalar) (props : List (String × Leanpact.Scalar)) (required : List String)
+    (additional : Leanpact.Scalar) : Leanpact.FlatSchema
+Leanpact.FlatSchema.propSchema (s : Leanpact.FlatSchema) (k : String) : Leanpact.Scalar
+Leanpact.FlatSchema.toSchema (s : Leanpact.FlatSchema) : Leanpact.Schema
+Leanpact.instCoeFlatSchemaSchema
+Leanpact.LowerOk : Option Leanpact.Bound → Rat → Prop
+Leanpact.UpperOk : Option Leanpact.Bound → Rat → Prop
+Leanpact.LenOk (lo hi : Option Nat) (n : Nat) : Prop
+Leanpact.MultipleOfOk : Option Rat → Rat → Prop
+Leanpact.ScalarAccepts (s : Leanpact.Scalar) (v : Leanpact.JVal) : Prop
+inductive Leanpact.CountSat : {α : Type} → (α → Prop) → List α → Nat → Prop
+number of parameters: 2
+constructors:
+Leanpact.CountSat.nil : ∀ {α : Type} {P : α → Prop}, Leanpact.CountSat P [] 0
+Leanpact.CountSat.cons_yes : ∀ {α : Type} {P : α → Prop} {x : α} {xs : List α} {n : Nat},
+  P x → Leanpact.CountSat P xs n → Leanpact.CountSat P (x :: xs) (n + 1)
+Leanpact.CountSat.cons_no : ∀ {α : Type} {P : α → Prop} {x : α} {xs : List α} {n : Nat},
+  ¬P x → Leanpact.CountSat P xs n → Leanpact.CountSat P (x :: xs) n
+Leanpact.AllUniqueJson : List Leanpact.JVal → Prop
+Leanpact.mem_of_lookup_eq_some {α : Type} {l : List (String × α)} {k : String} {v : α} (h : List.lookup k l = some v) :
+  (k, v) ∈ l
+Leanpact.sizeOf_lt_of_mem {α : Type} [SizeOf α] {x : α} {xs : List α} (h : x ∈ xs) : sizeOf x < sizeOf xs
+Leanpact.sizeOf_snd_lt_of_mem {α β : Type} [SizeOf α] [SizeOf β] {a : α} {b : β} {xs : List (α × β)} (h : (a, b) ∈ xs) :
+  sizeOf b < sizeOf xs
+Leanpact.Accepts : Leanpact.Schema → Leanpact.JVal → Prop
+Leanpact.EvalProp : Leanpact.Schema → Leanpact.JVal → String → Prop
+Leanpact.EvalItem : Leanpact.Schema → Leanpact.JVal → Nat → Prop
+Leanpact.Compatible (old new : Leanpact.Schema) : Prop
+
+[Leanpact/Check.lean]
+inductive Leanpact.Verdict : Type
+number of parameters: 0
+constructors:
+Leanpact.Verdict.compatible : Leanpact.Verdict
+Leanpact.Verdict.incompatible : Leanpact.JVal → Leanpact.Verdict
+Leanpact.Verdict.unknown : Leanpact.Verdict
+Leanpact.maxCandidateLength : Nat
+Leanpact.maxDecimalScale : Nat
+Leanpact.decimalsInOpen (a b : Rat) (avoid : List Rat := []) (count : Nat := 1) : List Rat
+Leanpact.intsInBounds (lo hi : Option Int) (avoid : List Int := []) (count : Nat := 6) : List Int
+Leanpact.fracsInBounds (lower upper : Option Leanpact.Bound) (avoid : List Rat := []) (count : Nat := 4) : List Rat
+Leanpact.stringsInBounds (lo hi : Option Nat) (avoid : List String := []) (count : Nat := 4) : List String
+Leanpact.arraysInBounds (lo hi : Option Nat)
+  (elems : List Leanpact.JVal :=
+    [Leanpact.JVal.null, Leanpact.JVal.bool true, Leanpact.JVal.num 0, Leanpact.JVal.str "a"]) :
+  List Leanpact.JVal
+Leanpact.freshKey (avoid : List String) : String
+Leanpact.freshKeys (avoid : List String) (count : Nat) : List String
+Leanpact.setMember (kvs : List (String × Leanpact.JVal)) (k : String) (v : Leanpact.JVal) :
+  List (String × Leanpact.JVal)
+Leanpact.multiplesInBounds (m : Rat) (lower upper : Option Leanpact.Bound) (intOnly : Bool) : List Rat
+Leanpact.scalarSamples (s : Leanpact.Scalar) (mult : Option Rat := none) : List Leanpact.JVal
+Leanpact.scalarDiffCandidates (a b : Leanpact.Scalar) (ma mb : Option Rat := none) : List Leanpact.JVal
+Leanpact.samplePool (fuel : Nat) (s : Leanpact.Schema) : List Leanpact.JVal
+Leanpact.candidatesFuel (fuel : Nat) (a b : Leanpact.Schema) : List Leanpact.JVal
+Leanpact.candidates (a b : Leanpact.Schema) : List Leanpact.JVal
+Leanpact.check (a b : Leanpact.Schema) : Leanpact.Verdict
+Leanpact.check_compatible_sound {a b : Leanpact.Schema} (h : Leanpact.check a b = Leanpact.Verdict.compatible) :
+  Leanpact.Compatible a b
+Leanpact.check_incompatible_isWitness {a b : Leanpact.Schema} {w : Leanpact.JVal}
+  (h : Leanpact.check a b = Leanpact.Verdict.incompatible w) : Leanpact.IsWitness a b w = true
+Leanpact.check_exact_decisive {a b : Leanpact.Schema} (hex : Leanpact.exactDomain a b = true)
+  (hk : Leanpact.WellFormedCover a) : Leanpact.check a b ≠ Leanpact.Verdict.unknown
+Leanpact.check_incompatible_minimal {a b : Leanpact.Schema} {w : Leanpact.JVal} (hex : Leanpact.exactDomain a b = true)
+  (h : Leanpact.check a b = Leanpact.Verdict.incompatible w) : Leanpact.MinimalWitness a b w
+Leanpact.check_integer_minimum {a b : Leanpact.Schema} {w : Leanpact.JVal} (hi : Leanpact.integerFragment a b = true)
+  (h : Leanpact.check a b = Leanpact.Verdict.incompatible w) :
+  ∃ n,
+    w = Leanpact.JVal.num ↑n ∧
+      ∀ (v : Leanpact.JVal),
+        Leanpact.Accepts a v → ¬Leanpact.Accepts b v → ∃ z, v = Leanpact.JVal.num ↑z ∧ n.natAbs ≤ z.natAbs
+Leanpact.check_roundtrip_minimality {a b : Leanpact.Schema} {w v : Leanpact.JVal}
+  (hex : Leanpact.exactDomain a b = true) (h : Leanpact.check a b = Leanpact.Verdict.incompatible w) (heq : w.jsonEq v)
+  (hk : v.uniqueKeys = true) : Leanpact.minimalWitnessB a b v = true
+Leanpact.check_incompatible_sound {a b : Leanpact.Schema} {w : Leanpact.JVal}
+  (h : Leanpact.check a b = Leanpact.Verdict.incompatible w) : Leanpact.Accepts a w ∧ ¬Leanpact.Accepts b w
+Leanpact.check_incompatible_uniqueKeys {a b : Leanpact.Schema} {w : Leanpact.JVal}
+  (h : Leanpact.check a b = Leanpact.Verdict.incompatible w) : w.uniqueKeys = true
+Leanpact.check_exact_compatible_iff {a b : Leanpact.Schema} (hex : Leanpact.exactDomain a b = true) :
+  Leanpact.check a b = Leanpact.Verdict.compatible ↔ Leanpact.Compatible a b
+Leanpact.check_exact_incompatible_iff {a b : Leanpact.Schema} (hex : Leanpact.exactDomain a b = true)
+  (hk : Leanpact.WellFormedCover a) :
+  (∃ w, Leanpact.check a b = Leanpact.Verdict.incompatible w ∧ Leanpact.MinimalWitness a b w) ↔ ¬Leanpact.Compatible a b
+
+[Leanpact/Cli.lean]
+inductive Leanpact.Cli.Status : Type
+number of parameters: 0
+constructors:
+Leanpact.Cli.Status.compatible : Leanpact.Cli.Status
+Leanpact.Cli.Status.incompatible : Leanpact.Cli.Status
+Leanpact.Cli.Status.unknown : Leanpact.Cli.Status
+Leanpact.Cli.Status.error : Leanpact.Cli.Status
+Leanpact.Cli.Status.exitCode : Leanpact.Cli.Status → UInt32
+Leanpact.Cli.Status.name : Leanpact.Cli.Status → String
+structure Leanpact.Cli.Outcome : Type
+number of parameters: 0
+fields:
+  Leanpact.Cli.Outcome.status : Leanpact.Cli.Status
+  Leanpact.Cli.Outcome.counterexample : Option Lean.Json :=
+    none
+  Leanpact.Cli.Outcome.unsupportedOld : Array String :=
+    #[]
+  Leanpact.Cli.Outcome.unsupportedNew : Array String :=
+    #[]
+  Leanpact.Cli.Outcome.oldLabel : String :=
+    "old"
+  Leanpact.Cli.Outcome.newLabel : String :=
+    "new"
+  Leanpact.Cli.Outcome.message : String
+  Leanpact.Cli.Outcome.diagnostic : Option Leanpact.Explain.Detail :=
+    none
+  Leanpact.Cli.Outcome.minimumCost : Option Nat :=
+    none
+  Leanpact.Cli.Outcome.reasonCode : Option String :=
+    none
+constructor:
+  Leanpact.Cli.Outcome.mk (status : Leanpact.Cli.Status) (counterexample : Option Lean.Json)
+    (unsupportedOld unsupportedNew : Array String) (oldLabel newLabel message : String)
+    (diagnostic : Option Leanpact.Explain.Detail) (minimumCost : Option Nat) (reasonCode : Option String) :
+    Leanpact.Cli.Outcome
+Leanpact.Cli.maxDepth : Nat
+Leanpact.Cli.parseRegistry (text : String) : Except String (List (String × Lean.Json) × Array String)
+Leanpact.Cli.loadSchemaWith (label text : String) (registry : List (String × Lean.Json) := [])
+  (instanceDepth? : Option Nat := none) : Except String (Leanpact.Schema × Array String)
+Leanpact.Cli.loadSchema (label text : String) : Except String (Leanpact.Schema × Array String)
+Leanpact.Cli.loadInstance (label text : String) : Except String (Leanpact.JVal × Array String)
+Leanpact.Cli.runValidateWith (registry : List (String × Lean.Json)) (schemaText instanceText : String) :
+  Leanpact.Cli.Outcome
+Leanpact.Cli.runValidate (schemaText instanceText : String) : Leanpact.Cli.Outcome
+Leanpact.Cli.runCheckWith (registry : List (String × Lean.Json)) (oldText newText : String) : Leanpact.Cli.Outcome
+Leanpact.Cli.registryLimit (unsupported : Array String) : Leanpact.Cli.Outcome
+Leanpact.Cli.runCheck (oldText newText : String) : Leanpact.Cli.Outcome
+Leanpact.Cli.Outcome.toJson (o : Leanpact.Cli.Outcome) : Lean.Json
+Leanpact.Cli.Outcome.toText (o : Leanpact.Cli.Outcome) : String
+
+[Leanpact/Compare.lean]
+inductive Leanpact.Change : Type
+number of parameters: 0
+constructors:
+Leanpact.Change.equivalent : Leanpact.Change
+Leanpact.Change.widened : Leanpact.Change
+Leanpact.Change.narrowed : Leanpact.Change
+Leanpact.Change.incomparable : Leanpact.Change
+Leanpact.Change.different : Leanpact.Change
+Leanpact.Change.unknown : Leanpact.Change
+Leanpact.Change.Holds (old new : Leanpact.Schema) : Leanpact.Change → Prop
+Leanpact.classifyChange : Option Bool → Option Bool → Leanpact.Change
+Leanpact.Verdict.inclusion? : Leanpact.Verdict → Option Bool
+Leanpact.classifyChange_sound {a b : Leanpact.Schema} {forward reverse : Option Bool}
+  (hf : ∀ (x : Bool), forward = some x → (x = true ↔ Leanpact.Compatible a b))
+  (hr : ∀ (x : Bool), reverse = some x → (x = true ↔ Leanpact.Compatible b a)) :
+  Leanpact.Change.Holds a b (Leanpact.classifyChange forward reverse)
+Leanpact.compareSchemas (old new : Leanpact.Schema) : Leanpact.Change
+Leanpact.compareSchemas_sound (old new : Leanpact.Schema) :
+  Leanpact.Change.Holds old new (Leanpact.compareSchemas old new)
+Leanpact.compareSchemas_exact {a b : Leanpact.Schema} (hab : Leanpact.exactDomain a b = true)
+  (hba : Leanpact.exactDomain b a = true) (ha : Leanpact.WellFormedCover a) (hb : Leanpact.WellFormedCover b) :
+  Leanpact.compareSchemas a b ≠ Leanpact.Change.different ∧ Leanpact.compareSchemas a b ≠ Leanpact.Change.unknown
+
+[Leanpact/Core.lean]
+Leanpact.Schema.null : Leanpact.Schema
+Leanpact.Schema.bool : Leanpact.Schema
+Leanpact.Schema.int (min max : Option Rat := none) : Leanpact.Schema
+Leanpact.Schema.num (min max : Option Rat := none) : Leanpact.Schema
+Leanpact.Schema.str (minLength maxLength : Option Nat := none) : Leanpact.Schema
+Leanpact.Schema.arr (items : Option Leanpact.Schema := none) (minItems maxItems : Option Nat := none) : Leanpact.Schema
+Leanpact.Schema.obj (props : List (String × Leanpact.Schema) := []) (required : List String := [])
+  (additional : Option Leanpact.Schema := none) : Leanpact.Schema
+Leanpact.Schema.enum (values : List Leanpact.JVal) : Leanpact.Schema
+
+[Leanpact/Dialect.lean]
+inductive Leanpact.Dialect.Items : Type
+number of parameters: 0
+constructors:
+Leanpact.Dialect.Items.uniform : Option Leanpact.Schema → Leanpact.Dialect.Items
+Leanpact.Dialect.Items.tuple : List Leanpact.Schema → Leanpact.Dialect.Items
+inductive Leanpact.Dialect.Dependency : Type
+number of parameters: 0
+constructors:
+Leanpact.Dialect.Dependency.names : String → List String → Leanpact.Dialect.Dependency
+Leanpact.Dialect.Dependency.schema : String → Leanpact.Schema → Leanpact.Dialect.Dependency
+Leanpact.Dialect.Items.lower (items : Leanpact.Dialect.Items) (extra : Option Leanpact.Schema) :
+  List Leanpact.Schema × Option Leanpact.Schema
+Leanpact.Dialect.Items.Holds (items : Leanpact.Dialect.Items) (extra : Option Leanpact.Schema)
+  (xs : List Leanpact.JVal) : Prop
+Leanpact.Dialect.requiredOf (ds : List Leanpact.Dialect.Dependency) : List (String × List String)
+Leanpact.Dialect.schemasOf (ds : List Leanpact.Dialect.Dependency) : List (String × Leanpact.Schema)
+Leanpact.Dialect.Dependency.Holds (d : Leanpact.Dialect.Dependency) (xs : List (String × Leanpact.JVal)) : Prop
+Leanpact.Dialect.lower (items : Leanpact.Dialect.Items) (extra : Option Leanpact.Schema)
+  (ds : List Leanpact.Dialect.Dependency) (base : Leanpact.Scalar) (mult : Option Rat)
+  (es : Option (List Leanpact.JVal)) (unique : Bool) (cont : Option (Leanpact.Schema × Nat × Option Nat))
+  (props : List (String × Leanpact.Schema)) (req : List String) (add : Option Leanpact.Schema) (lo hi : Option Nat)
+  (names : Option Leanpact.Schema) : Leanpact.Schema
+Leanpact.Dialect.lower_iff (items : Leanpact.Dialect.Items) (extra : Option Leanpact.Schema)
+  (ds : List Leanpact.Dialect.Dependency) (base : Leanpact.Scalar) (mult : Option Rat)
+  (es : Option (List Leanpact.JVal)) (unique : Bool) (cont : Option (Leanpact.Schema × Nat × Option Nat))
+  (props : List (String × Leanpact.Schema)) (req : List String) (add : Option Leanpact.Schema) (lo hi : Option Nat)
+  (names : Option Leanpact.Schema) (v : Leanpact.JVal) :
+  Leanpact.Accepts (Leanpact.Dialect.lower items extra ds base mult es unique cont props req add lo hi names) v ↔
+    Leanpact.Accepts (Leanpact.Schema.atom base mult es [] none unique cont props req add lo hi names [] []) v ∧
+      (∀ (xs : List Leanpact.JVal), v = Leanpact.JVal.arr xs → items.Holds extra xs) ∧
+        ∀ (xs : List (String × Leanpact.JVal)),
+          v = Leanpact.JVal.obj xs → ∀ (d : Leanpact.Dialect.Dependency), d ∈ ds → d.Holds xs
+Leanpact.Dialect.withReferences (seven : Bool) (ref recursive : Option Leanpact.Schema)
+  (siblings : List Leanpact.Schema) : Leanpact.Schema
+Leanpact.Dialect.withReferences_iff (seven : Bool) (ref recursive : Option Leanpact.Schema)
+  (siblings : List Leanpact.Schema) (v : Leanpact.JVal) :
+  Leanpact.Accepts (Leanpact.Dialect.withReferences seven ref recursive siblings) v ↔
+    (∀ (s : Leanpact.Schema), s ∈ ref → Leanpact.Accepts s v) ∧
+      (seven = true ∧ ref.isSome = true ∨
+        (∀ (s : Leanpact.Schema), s ∈ recursive → Leanpact.Accepts s v) ∧
+          ∀ (s : Leanpact.Schema), s ∈ siblings → Leanpact.Accepts s v)
+Leanpact.Dialect.recursiveTarget.{u_1} {α : Type u_1} (anchored : α → Bool) (root : α) (outer : List α) : α
+Leanpact.Dialect.recursiveTarget_static.{u_1} {α : Type u_1} (anchored : α → Bool) (root : α) (outer : List α)
+  (h : anchored root = false) : Leanpact.Dialect.recursiveTarget anchored root outer = root
+Leanpact.Dialect.recursiveTarget_step.{u_1} {α : Type u_1} (anchored : α → Bool) (root next : α) (outer : List α) :
+  Leanpact.Dialect.recursiveTarget anchored root (next :: outer) =
+    if (anchored root && anchored next) = true then Leanpact.Dialect.recursiveTarget anchored next outer
+    else Leanpact.Dialect.recursiveTarget anchored root outer
+
+[Leanpact/Diff.lean]
+structure Leanpact.Cli.DiffReport : Type
+number of parameters: 0
+fields:
+  Leanpact.Cli.DiffReport.forward : Leanpact.Cli.Outcome
+  Leanpact.Cli.DiffReport.reverse : Leanpact.Cli.Outcome
+  Leanpact.Cli.DiffReport.message? : Option String :=
+    none
+constructor:
+  Leanpact.Cli.DiffReport.mk (forward reverse : Leanpact.Cli.Outcome) (message? : Option String) :
+    Leanpact.Cli.DiffReport
+Leanpact.Cli.DiffReport.ofOutcome (o : Leanpact.Cli.Outcome) : Leanpact.Cli.DiffReport
+Leanpact.Cli.DiffReport.change (r : Leanpact.Cli.DiffReport) : Leanpact.Change
+Leanpact.Cli.DiffReport.status (r : Leanpact.Cli.DiffReport) : Leanpact.Cli.Status
+Leanpact.Cli.DiffReport.toJson (r : Leanpact.Cli.DiffReport) : Lean.Json
+Leanpact.Cli.DiffReport.toText (r : Leanpact.Cli.DiffReport) : String
+Leanpact.Cli.runDiffWith (registry : List (String × Lean.Json)) (oldText newText : String) : Leanpact.Cli.DiffReport
+
+[Leanpact/Examples.lean]
+Leanpact.Examples.intAtLeast (n : Int) : Leanpact.Schema
+Leanpact.Examples.ageSchema (n : Int) : Leanpact.Schema
+Leanpact.Examples.age_17_to_18 :
+  Leanpact.check (Leanpact.Examples.ageSchema 17) (Leanpact.Examples.ageSchema 18) =
+    Leanpact.Verdict.incompatible (Leanpact.JVal.obj [("age", Leanpact.JVal.num 17)])
+Leanpact.Examples.age_17_to_18_witness :
+  Leanpact.Accepts (Leanpact.Examples.ageSchema 17) (Leanpact.JVal.obj [("age", Leanpact.JVal.num 17)]) ∧
+    ¬Leanpact.Accepts (Leanpact.Examples.ageSchema 18) (Leanpact.JVal.obj [("age", Leanpact.JVal.num 17)])
+Leanpact.Examples.age_18_to_17 :
+  Leanpact.check (Leanpact.Examples.ageSchema 18) (Leanpact.Examples.ageSchema 17) = Leanpact.Verdict.compatible
+Leanpact.Examples.age_18_to_17_compatible :
+  Leanpact.Compatible (Leanpact.Examples.ageSchema 18) (Leanpact.Examples.ageSchema 17)
+Leanpact.Examples.nameEmail (req : List String) : Leanpact.Schema
+Leanpact.Examples.newly_required :
+  Leanpact.check (Leanpact.Examples.nameEmail ["name"]) (Leanpact.Examples.nameEmail ["name", "email"]) =
+    Leanpact.Verdict.incompatible (Leanpact.JVal.obj [("name", Leanpact.JVal.str "")])
+Leanpact.Examples.dropped_requirement :
+  Leanpact.check (Leanpact.Examples.nameEmail ["name", "email"]) (Leanpact.Examples.nameEmail ["name"]) =
+    Leanpact.Verdict.compatible
+Leanpact.Examples.nestedUser (n : Int) : Leanpact.Schema
+Leanpact.Examples.nested_user_widening :
+  Leanpact.check (Leanpact.Examples.nestedUser 18) (Leanpact.Examples.nestedUser 0) = Leanpact.Verdict.compatible
+Leanpact.Examples.intArrayAtLeast (n : Int) : Leanpact.Schema
+Leanpact.Examples.array_widening :
+  Leanpact.check (Leanpact.Examples.intArrayAtLeast 10) (Leanpact.Examples.intArrayAtLeast 0) =
+    Leanpact.Verdict.compatible
+Leanpact.Examples.multSchema (m : Rat) : Leanpact.Schema
+Leanpact.Examples.multipleOf_6_implies_3 :
+  Leanpact.check (Leanpact.Examples.multSchema 6) (Leanpact.Examples.multSchema 3) = Leanpact.Verdict.compatible
+Leanpact.Examples.allOf_to_anyOf :
+  Leanpact.check (Leanpact.Schema.allOf [Leanpact.Examples.intAtLeast 10, Leanpact.Examples.multSchema 2])
+      (Leanpact.Schema.anyOf [Leanpact.Examples.multSchema 2, Leanpact.Examples.intAtLeast 100]) =
+    Leanpact.Verdict.compatible
+Leanpact.Examples.flatAge (n : Int) : Leanpact.FlatSchema
+Leanpact.Examples.flat_shim_compatible :
+  Leanpact.check (Leanpact.Examples.flatAge 18).toSchema (Leanpact.Examples.flatAge 17).toSchema =
+    Leanpact.Verdict.compatible
+Leanpact.Examples.age_widening :
+  Leanpact.compareSchemas (Leanpact.Examples.intAtLeast 18) (Leanpact.Examples.intAtLeast 17) = Leanpact.Change.widened
+Leanpact.Examples.labels : Leanpact.Schema
+Leanpact.Examples.minimum_label :
+  Leanpact.check Leanpact.Examples.labels (Leanpact.Schema.anyOf []) =
+    Leanpact.Verdict.incompatible (Leanpact.JVal.str "a")
+Leanpact.Examples.tied_minimum_label :
+  Leanpact.minimalWitnessB Leanpact.Examples.labels (Leanpact.Schema.anyOf []) (Leanpact.JVal.str "z") = true
+Leanpact.Examples.integer_overlap :
+  Leanpact.check
+      (Leanpact.Schema.mkAtom
+        {
+          types :=
+            have __src := Leanpact.Kinds.none;
+            { null := __src.null, bool := __src.bool, frac := __src.frac, str := __src.str, arr := __src.arr,
+              obj := __src.obj } })
+      (Leanpact.Schema.oneOf
+        [Leanpact.Schema.mkAtom { upper := some { val := -5, excl := false } }, Leanpact.Examples.intAtLeast (-5)]) =
+    Leanpact.Verdict.incompatible (Leanpact.JVal.num (-5))
+
+[Leanpact/Explain.lean]
+structure Leanpact.Explain.Detail : Type
+number of parameters: 0
+fields:
+  Leanpact.Explain.Detail.schemaPointer : Option String
+  Leanpact.Explain.Detail.instancePointer : Option String
+  Leanpact.Explain.Detail.keyword : Option String
+  Leanpact.Explain.Detail.reason : String
+  Leanpact.Explain.Detail.expected : Lean.Json
+  Leanpact.Explain.Detail.actual : Lean.Json
+  Leanpact.Explain.Detail.precise : Bool :=
+    true
+constructor:
+  Leanpact.Explain.Detail.mk (schemaPointer instancePointer keyword : Option String) (reason : String)
+    (expected actual : Lean.Json) (precise : Bool) : Leanpact.Explain.Detail
+Leanpact.Explain.Detail.toJson (d : Leanpact.Explain.Detail) : Lean.Json
+Leanpact.Explain.explain (old new witness : Lean.Json) : Leanpact.Explain.Detail
+
+[Leanpact/IntegerPartition.lean]
+Leanpact.integerPartitionable : Leanpact.Schema → Bool
+Leanpact.integerSource : Leanpact.Schema → Bool
+Leanpact.integerFragment (a b : Leanpact.Schema) : Bool
+Leanpact.integerWitness? (a b : Leanpact.Schema) : Option Leanpact.JVal
+Leanpact.integerWitness_minimal {a b : Leanpact.Schema} {w : Leanpact.JVal}
+  (h : Leanpact.integerWitness? a b = some w) :
+  ∃ n,
+    w = Leanpact.JVal.num ↑n ∧
+      Leanpact.Accepts a w ∧
+        ¬Leanpact.Accepts b w ∧
+          ∀ (v : Leanpact.JVal),
+            Leanpact.Accepts a v → ¬Leanpact.Accepts b v → ∃ z, v = Leanpact.JVal.num ↑z ∧ n.natAbs ≤ z.natAbs
+Leanpact.integerWitness_none_iff {a b : Leanpact.Schema} (h : Leanpact.integerFragment a b = true) :
+  Leanpact.integerWitness? a b = none ↔ Leanpact.Compatible a b
+Leanpact.integerSubsumes (a b : Leanpact.Schema) : Bool
+Leanpact.integerSubsumes_sound {a b : Leanpact.Schema} (h : Leanpact.integerSubsumes a b = true) :
+  Leanpact.Compatible a b
+Leanpact.integerSubsumes_iff {a b : Leanpact.Schema} (h : Leanpact.integerFragment a b = true) :
+  Leanpact.integerSubsumes a b = true ↔ Leanpact.Compatible a b
+
+[Leanpact/Json.lean]
+Leanpact.JsonFront.maxDecimalExponent : Nat
+Leanpact.JsonFront.maxSchemaDepth : Nat
+Leanpact.JsonFront.maxSchemaNodes : Nat
+Leanpact.JsonFront.sanitizeExtremeExponents (text : String) : Option String
+Leanpact.JsonFront.rawJsonDepthExceeded (limit : Nat) (text : String) : Bool
+Leanpact.JsonFront.jsonDepthExceeded : Nat → Lean.Json → Bool
+Leanpact.JsonFront.stripFactor (p n : Nat) : Nat × Nat
+Leanpact.JsonFront.ratOfJsonNumber? (n : Lean.JsonNumber) : Option Rat
+Leanpact.JsonFront.ratOfJsonNumber (n : Lean.JsonNumber) : Rat
+Leanpact.JsonFront.jsonNumberOfRat (q : Rat) : Option Lean.JsonNumber
+Leanpact.JsonFront.toJVal : Nat → Lean.Json → Except String Leanpact.JVal
+Leanpact.JsonFront.ofJVal : Leanpact.JVal → Option Lean.Json
+Leanpact.JsonFront.ofJVals : List Leanpact.JVal → Option (List Lean.Json)
+Leanpact.JsonFront.ofMembers : List (String × Leanpact.JVal) → Option (List (String × Lean.Json))
+structure Leanpact.JsonFront.ParseState : Type
+number of parameters: 0
+fields:
+  Leanpact.JsonFront.ParseState.unsupported : Array String :=
+    #[]
+  Leanpact.JsonFront.ParseState.budget : Nat :=
+    Leanpact.JsonFront.maxSchemaNodes
+constructor:
+  Leanpact.JsonFront.ParseState.mk (unsupported : Array String) (budget : Nat) : Leanpact.JsonFront.ParseState
+Leanpact.JsonFront.P (α : Type) : Type
+Leanpact.JsonFront.unsupported (path : String) : Leanpact.JsonFront.P Unit
+Leanpact.JsonFront.escapeToken (s : String) : String
+Leanpact.JsonFront.percentDecode (s : String) : Option String
+Leanpact.JsonFront.unescapeToken (s : String) : Option String
+inductive Leanpact.JsonFront.PointerResult : Type
+number of parameters: 0
+constructors:
+Leanpact.JsonFront.PointerResult.notFound : Leanpact.JsonFront.PointerResult
+Leanpact.JsonFront.PointerResult.crossedIdBoundary : Leanpact.JsonFront.PointerResult
+Leanpact.JsonFront.PointerResult.found : Lean.Json → Leanpact.JsonFront.PointerResult
+Leanpact.JsonFront.hasNestedId : Lean.Json → Bool
+Leanpact.JsonFront.resolvePointerChecked (resourceRoot : Lean.Json) (ptr : String) : Leanpact.JsonFront.PointerResult
+Leanpact.JsonFront.annotationKeywords : List String
+Leanpact.JsonFront.draft2020 : List String
+Leanpact.JsonFront.kindsOfName (path : String) : String → Leanpact.JsonFront.P Leanpact.Kinds
+Leanpact.JsonFront.kindsUnion (a b : Leanpact.Kinds) : Leanpact.Kinds
+Leanpact.JsonFront.parseType (path : String) : Lean.Json → Leanpact.JsonFront.P Leanpact.Kinds
+Leanpact.JsonFront.parseNum (path : String) : Lean.Json → Leanpact.JsonFront.P Rat
+Leanpact.JsonFront.parseNat (path : String) : Lean.Json → Leanpact.JsonFront.P Nat
+Leanpact.JsonFront.strongerLower (a b : Leanpact.Bound) : Leanpact.Bound
+Leanpact.JsonFront.strongerUpper (a b : Leanpact.Bound) : Leanpact.Bound
+Leanpact.JsonFront.parsePrim? (path : String) : Lean.Json → Leanpact.JsonFront.P (Option Leanpact.Prim)
+Leanpact.JsonFront.parseJValP (path : String) (j : Lean.Json) : Leanpact.JsonFront.P Leanpact.JVal
+Leanpact.JsonFront.parseStringArray (path : String) : Lean.Json → Leanpact.JsonFront.P (List String)
+Leanpact.JsonFront.normalizeRegistryKey (rawUri : String) : Except String String
+Leanpact.JsonFront.normalizeRegistry (registry : List (String × Lean.Json)) : Except String (List (String × Lean.Json))
+Leanpact.JsonFront.parseSchemaWith (j : Lean.Json) (registry : List (String × Lean.Json) := [])
+  (instanceDepth? : Option Nat := none) : Except String (Leanpact.Schema × Array String)
+Leanpact.JsonFront.guardedReferencesSupported (j : Lean.Json) (registry : List (String × Lean.Json)) : Bool
+Leanpact.JsonFront.parseSchema (j : Lean.Json) : Except String (Leanpact.Schema × Array String)
+
+[Leanpact/Minimal.lean]
+Leanpact.JVal.witnessCost : Leanpact.JVal → Nat
+Leanpact.JVal.arrayCost : List Leanpact.JVal → Nat
+Leanpact.JVal.memberCosts : List (String × Leanpact.JVal) → List (String × Nat)
+Leanpact.witnessCost_jsonEq {a b : Leanpact.JVal} (h : a.jsonEq b) : a.witnessCost = b.witnessCost
+Leanpact.MinimalWitness (a b : Leanpact.Schema) (w : Leanpact.JVal) : Prop
+Leanpact.finiteMinimum? (a b : Leanpact.Schema) (vs : List Leanpact.JVal) : Option Leanpact.JVal
+Leanpact.finiteMinimum_minimal {a b : Leanpact.Schema} {vs : List Leanpact.JVal} {w : Leanpact.JVal}
+  (hf : Leanpact.finiteCandidates? a = some vs) (h : Leanpact.finiteMinimum? a b vs = some w) :
+  Leanpact.MinimalWitness a b w
+Leanpact.finiteMinimum_none_iff {a b : Leanpact.Schema} {vs : List Leanpact.JVal}
+  (hf : Leanpact.finiteCandidates? a = some vs) : Leanpact.finiteMinimum? a b vs = none ↔ Leanpact.Compatible a b
+Leanpact.exactDomain (a b : Leanpact.Schema) : Bool
+Leanpact.exactMinimum? (a b : Leanpact.Schema) : Option Leanpact.JVal
+Leanpact.exactMinimum_minimal {a b : Leanpact.Schema} {w : Leanpact.JVal} (h : Leanpact.exactMinimum? a b = some w) :
+  Leanpact.MinimalWitness a b w
+Leanpact.exactMinimum_none_iff {a b : Leanpact.Schema} (hex : Leanpact.exactDomain a b = true) :
+  Leanpact.exactMinimum? a b = none ↔ Leanpact.Compatible a b
+Leanpact.WellFormedCover (a : Leanpact.Schema) : Prop
+Leanpact.exactMinimum_uniqueKeys {a b : Leanpact.Schema} {w : Leanpact.JVal} (hk : Leanpact.WellFormedCover a)
+  (h : Leanpact.exactMinimum? a b = some w) : w.uniqueKeys = true
+Leanpact.IsWitness (a b : Leanpact.Schema) (w : Leanpact.JVal) : Bool
+Leanpact.minimalWitnessB (a b : Leanpact.Schema) (w : Leanpact.JVal) : Bool
+Leanpact.minimalWitnessB_sound {a b : Leanpact.Schema} {w : Leanpact.JVal} (h : Leanpact.minimalWitnessB a b w = true) :
+  Leanpact.MinimalWitness a b w ∧ w.uniqueKeys = true
+Leanpact.minimalWitnessB_iff {a b : Leanpact.Schema} {w : Leanpact.JVal} (hex : Leanpact.exactDomain a b = true) :
+  Leanpact.minimalWitnessB a b w = true ↔ Leanpact.MinimalWitness a b w ∧ w.uniqueKeys = true
+
+[Leanpact/OpenApi.lean]
+inductive Leanpact.ApiDirection : Type
+number of parameters: 0
+constructors:
+Leanpact.ApiDirection.request : Leanpact.ApiDirection
+Leanpact.ApiDirection.response : Leanpact.ApiDirection
+Leanpact.apiDirectedCheck (d : Leanpact.ApiDirection) (old new : Leanpact.Schema) : Leanpact.Verdict
+Leanpact.apiRequestCompatible {old new : Leanpact.Schema}
+  (h : Leanpact.apiDirectedCheck Leanpact.ApiDirection.request old new = Leanpact.Verdict.compatible) :
+  Leanpact.Compatible old new
+Leanpact.apiResponseCompatible {old new : Leanpact.Schema}
+  (h : Leanpact.apiDirectedCheck Leanpact.ApiDirection.response old new = Leanpact.Verdict.compatible) :
+  Leanpact.Compatible new old
+Leanpact.apiRequestWitness {old new : Leanpact.Schema} {w : Leanpact.JVal}
+  (h : Leanpact.apiDirectedCheck Leanpact.ApiDirection.request old new = Leanpact.Verdict.incompatible w) :
+  Leanpact.Accepts old w ∧ ¬Leanpact.Accepts new w
+Leanpact.apiResponseWitness {old new : Leanpact.Schema} {w : Leanpact.JVal}
+  (h : Leanpact.apiDirectedCheck Leanpact.ApiDirection.response old new = Leanpact.Verdict.incompatible w) :
+  Leanpact.Accepts new w ∧ ¬Leanpact.Accepts old w
+Leanpact.apiResponseSelector (selectors : List String) (code : Nat) : Option String
+Leanpact.apiResponseSelector_priority (selectors : List String) (code : Nat) :
+  Leanpact.apiResponseSelector selectors code =
+    List.find? selectors.contains [toString code, toString (code / 100) ++ "XX", "default"]
+Leanpact.apiResponseCases (old new : List String) : List (String × Option String)
+Leanpact.apiResponseCases_iff (old new : List String) (key : String) (prior : Option String) :
+  (key, prior) ∈ Leanpact.apiResponseCases old new ↔
+    ∃ c, 100 ≤ c ∧ c ≤ 599 ∧ Leanpact.apiResponseSelector new c = some key ∧ Leanpact.apiResponseSelector old c = prior
+structure Leanpact.OpenApi.Finding : Type
+number of parameters: 0
+fields:
+  Leanpact.OpenApi.Finding.operation : String
+  Leanpact.OpenApi.Finding.location : String
+  Leanpact.OpenApi.Finding.direction : String
+  Leanpact.OpenApi.Finding.result : Leanpact.Cli.Outcome
+  Leanpact.OpenApi.Finding.response : Option (Nat × String × Option String) :=
+    none
+constructor:
+  Leanpact.OpenApi.Finding.mk (operation location direction : String) (result : Leanpact.Cli.Outcome)
+    (response : Option (Nat × String × Option String)) : Leanpact.OpenApi.Finding
+structure Leanpact.OpenApi.Report : Type
+number of parameters: 0
+fields:
+  Leanpact.OpenApi.Report.status : Leanpact.Cli.Status
+  Leanpact.OpenApi.Report.message : String
+  Leanpact.OpenApi.Report.oldCount : Nat :=
+    0
+  Leanpact.OpenApi.Report.newCount : Nat :=
+    0
+  Leanpact.OpenApi.Report.findings : Array Leanpact.OpenApi.Finding :=
+    #[]
+constructor:
+  Leanpact.OpenApi.Report.mk (status : Leanpact.Cli.Status) (message : String) (oldCount newCount : Nat)
+    (findings : Array Leanpact.OpenApi.Finding) : Leanpact.OpenApi.Report
+Leanpact.OpenApi.Report.ofOutcome (o : Leanpact.Cli.Outcome) : Leanpact.OpenApi.Report
+Leanpact.OpenApi.run (a b : String) : Leanpact.OpenApi.Report
+Leanpact.OpenApi.Report.toJson (r : Leanpact.OpenApi.Report) : Lean.Json
+Leanpact.OpenApi.Report.toText (r : Leanpact.OpenApi.Report) : String
+
+[Leanpact/Recursive.lean]
+structure Leanpact.Recursive.Tree : Type
+number of parameters: 0
+fields:
+  Leanpact.Recursive.Tree.localSchema : Leanpact.Schema
+  Leanpact.Recursive.Tree.children : List String
+constructor:
+  Leanpact.Recursive.Tree.mk (localSchema : Leanpact.Schema) (children : List String) : Leanpact.Recursive.Tree
+inductive Leanpact.Recursive.AcceptsTree : Leanpact.Recursive.Tree → Leanpact.JVal → Prop
+number of parameters: 1
+constructors:
+Leanpact.Recursive.AcceptsTree.node : ∀ {t : Leanpact.Recursive.Tree} (v : Leanpact.JVal),
+  Leanpact.Accepts t.localSchema v →
+    (∀ (m : List (String × Leanpact.JVal)),
+        v = Leanpact.JVal.obj m →
+          ∀ (k : String) (x : Leanpact.JVal), (k, x) ∈ m → k ∈ t.children → Leanpact.Recursive.AcceptsTree t x) →
+      Leanpact.Recursive.AcceptsTree t v
+Leanpact.Recursive.includes (old new : Leanpact.Recursive.Tree) : Bool
+Leanpact.Recursive.includes_sound {old new : Leanpact.Recursive.Tree}
+  (cert : Leanpact.Recursive.includes old new = true) {v : Leanpact.JVal} :
+  Leanpact.Recursive.AcceptsTree old v → Leanpact.Recursive.AcceptsTree new v
+Leanpact.Recursive.parse? (doc : Lean.Json) : Option Leanpact.Recursive.Tree
+Leanpact.Recursive.parsedIncludes (old new : Lean.Json) : Bool
+Leanpact.Recursive.parsedIncludes_sound {old new : Lean.Json} (h : Leanpact.Recursive.parsedIncludes old new = true) :
+  ∃ a b,
+    Leanpact.Recursive.parse? old = some a ∧
+      Leanpact.Recursive.parse? new = some b ∧
+        ∀ {v : Leanpact.JVal}, Leanpact.Recursive.AcceptsTree a v → Leanpact.Recursive.AcceptsTree b v
+
+[Leanpact/Regex.lean]
+Leanpact.isLineTerminator (c : Char) : Bool
+Leanpact.inCharRanges (ranges : List (Char × Char)) (c : Char) : Bool
+Leanpact.charClassMatch (neg : Bool) (ranges : List (Char × Char)) (c : Char) : Bool
+inductive Leanpact.Regex : Type
+number of parameters: 0
+constructors:
+Leanpact.Regex.empty : Leanpact.Regex
+Leanpact.Regex.eps : Leanpact.Regex
+Leanpact.Regex.anyAll : Leanpact.Regex
+Leanpact.Regex.anyDot : Leanpact.Regex
+Leanpact.Regex.char : Char → Leanpact.Regex
+Leanpact.Regex.charClass : Bool → List (Char × Char) → Leanpact.Regex
+Leanpact.Regex.seq : Leanpact.Regex → Leanpact.Regex → Leanpact.Regex
+Leanpact.Regex.alt : Leanpact.Regex → Leanpact.Regex → Leanpact.Regex
+Leanpact.Regex.star : Leanpact.Regex → Leanpact.Regex
+inductive Leanpact.Regex.Matches : Leanpact.Regex → List Char → Prop
+number of parameters: 0
+constructors:
+Leanpact.Regex.Matches.eps : Leanpact.Regex.eps.Matches []
+Leanpact.Regex.Matches.anyAll : ∀ (c : Char), Leanpact.Regex.anyAll.Matches [c]
+Leanpact.Regex.Matches.anyDot : ∀ (c : Char), Leanpact.isLineTerminator c = false → Leanpact.Regex.anyDot.Matches [c]
+Leanpact.Regex.Matches.char : ∀ (c : Char), (Leanpact.Regex.char c).Matches [c]
+Leanpact.Regex.Matches.charClass : ∀ (neg : Bool) (ranges : List (Char × Char)) (c : Char),
+  Leanpact.charClassMatch neg ranges c = true → (Leanpact.Regex.charClass neg ranges).Matches [c]
+Leanpact.Regex.Matches.seq : ∀ {r1 r2 : Leanpact.Regex} {u v : List Char},
+  r1.Matches u → r2.Matches v → (r1.seq r2).Matches (u ++ v)
+Leanpact.Regex.Matches.altL : ∀ {r1 r2 : Leanpact.Regex} {cs : List Char}, r1.Matches cs → (r1.alt r2).Matches cs
+Leanpact.Regex.Matches.altR : ∀ {r1 r2 : Leanpact.Regex} {cs : List Char}, r2.Matches cs → (r1.alt r2).Matches cs
+Leanpact.Regex.Matches.starNil : ∀ (r : Leanpact.Regex), r.star.Matches []
+Leanpact.Regex.Matches.starCons : ∀ {r : Leanpact.Regex} {u v : List Char},
+  r.Matches u → r.star.Matches v → r.star.Matches (u ++ v)
+Leanpact.Regex.nullable : Leanpact.Regex → Bool
+Leanpact.Regex.mkSeq : Leanpact.Regex → Leanpact.Regex → Leanpact.Regex
+Leanpact.Regex.mkAlt : Leanpact.Regex → Leanpact.Regex → Leanpact.Regex
+Leanpact.Regex.deriv (c : Char) : Leanpact.Regex → Leanpact.Regex
+Leanpact.Regex.matchesChars (r : Leanpact.Regex) : List Char → Bool
+Leanpact.Regex.matchesB (r : Leanpact.Regex) (s : String) : Bool
+Leanpact.Regex.mkSeq_iff (r1 r2 : Leanpact.Regex) (cs : List Char) : (r1.mkSeq r2).Matches cs ↔ (r1.seq r2).Matches cs
+Leanpact.Regex.mkAlt_iff (r1 r2 : Leanpact.Regex) (cs : List Char) : (r1.mkAlt r2).Matches cs ↔ (r1.alt r2).Matches cs
+Leanpact.Regex.nullable_iff (r : Leanpact.Regex) : r.nullable = true ↔ r.Matches []
+Leanpact.Regex.deriv_iff (r : Leanpact.Regex) (c : Char) (cs : List Char) :
+  (Leanpact.Regex.deriv c r).Matches cs ↔ r.Matches (c :: cs)
+Leanpact.Regex.matchesChars_iff (r : Leanpact.Regex) (cs : List Char) : r.matchesChars cs = true ↔ r.Matches cs
+Leanpact.Regex.matchesB_iff (r : Leanpact.Regex) (s : String) : r.matchesB s = true ↔ r.Matches s.toList
+Leanpact.rangesSubset (rs1 rs2 : List (Char × Char)) : Bool
+Leanpact.rangesSubset_sound {rs1 rs2 : List (Char × Char)} {c : Char} (hsub : Leanpact.rangesSubset rs1 rs2 = true)
+  (h1 : Leanpact.inCharRanges rs1 c = true) : Leanpact.inCharRanges rs2 c = true
+Leanpact.Regex.subsumesF : Nat → Leanpact.Regex → Leanpact.Regex → Bool
+Leanpact.Regex.subsumes (r1 r2 : Leanpact.Regex) : Bool
+Leanpact.Regex.subsumesF_sound (fuel : Nat) (r1 r2 : Leanpact.Regex) (h : Leanpact.Regex.subsumesF fuel r1 r2 = true)
+  (cs : List Char) (h1 : r1.Matches cs) : r2.Matches cs
+Leanpact.Regex.subsumes_sound {r1 r2 : Leanpact.Regex} (h : r1.subsumes r2 = true) (cs : List Char) :
+  r1.Matches cs → r2.Matches cs
+Leanpact.Regex.sampleStrings : Nat → Leanpact.Regex → List String
+Leanpact.digitRanges : List (Char × Char)
+Leanpact.wordRanges : List (Char × Char)
+Leanpact.spaceRanges : List (Char × Char)
+Leanpact.Regex.size : Leanpact.Regex → Nat
+Leanpact.Regex.repeatN (r : Leanpact.Regex) : Nat → Leanpact.Regex
+Leanpact.Regex.repeatUpTo (r : Leanpact.Regex) : Nat → Leanpact.Regex
+Leanpact.maxQuantifierRepeat : Nat
+Leanpact.maxRegexNodes : Nat
+Leanpact.isEcmaSyntaxEscape (c : Char) : Bool
+Leanpact.Regex.parseEcma? (pat : String) : Option Leanpact.Regex
+
+[Leanpact/RegexInclusion.lean]
+Leanpact.Regex.derivativeSubsumes (a b : Leanpact.Regex) : Bool
+Leanpact.Regex.derivativeSubsumes_sound {a b : Leanpact.Regex} (h : a.derivativeSubsumes b = true) (cs : List Char) :
+  a.Matches cs → b.Matches cs
+
+[Leanpact/ScalarSubsume.lean]
+Leanpact.intLo : Option Leanpact.Bound → Option Int
+Leanpact.intHi : Option Leanpact.Bound → Option Int
+Leanpact.intEmpty (lo hi : Option Leanpact.Bound) : Bool
+Leanpact.intLoSub : Option Int → Option Int → Bool
+Leanpact.intHiSub : Option Int → Option Int → Bool
+Leanpact.rat_eq_intCast_of_den_eq_one {q : Rat} (h : q.den = 1) : q = ↑q.num
+Leanpact.rat_ceil_sub_one_lt (q : Rat) : ↑(q.ceil - 1) < q
+Leanpact.rat_le_intCast_iff_ceil_le (q : Rat) (z : Int) : q ≤ ↑z ↔ q.ceil ≤ z
+Leanpact.rat_lt_intCast_iff_floor_add_one_le (q : Rat) (z : Int) : q < ↑z ↔ q.floor + 1 ≤ z
+Leanpact.intCast_le_rat_iff_le_floor (z : Int) (q : Rat) : ↑z ≤ q ↔ z ≤ q.floor
+Leanpact.intCast_lt_rat_iff_le_ceil_sub_one (z : Int) (q : Rat) : ↑z < q ↔ z ≤ q.ceil - 1
+Leanpact.intLo_iff (b : Option Leanpact.Bound) (z : Int) :
+  Leanpact.LowerOk b ↑z ↔ ∀ (l : Int), Leanpact.intLo b = some l → l ≤ z
+Leanpact.intHi_iff (b : Option Leanpact.Bound) (z : Int) :
+  Leanpact.UpperOk b ↑z ↔ ∀ (h : Int), Leanpact.intHi b = some h → z ≤ h
+Leanpact.intEmpty_iff (lo hi : Option Leanpact.Bound) :
+  Leanpact.intEmpty lo hi = true ↔ ¬∃ z, Leanpact.LowerOk lo ↑z ∧ Leanpact.UpperOk hi ↑z
+Leanpact.tightenMultipleLower (m : Rat) (b : Option Leanpact.Bound) : Option Leanpact.Bound
+Leanpact.tightenMultipleUpper (m : Rat) (b : Option Leanpact.Bound) : Option Leanpact.Bound
+Leanpact.Scalar.tightenMultiple (a : Leanpact.Scalar) (m : Option Rat) : Leanpact.Scalar
+Leanpact.Scalar.tightenMultiple_sound {a : Leanpact.Scalar} {m : Option Rat} {v : Leanpact.JVal}
+  (h : Leanpact.ScalarAccepts a v) (hm : ∀ (q : Rat), v = Leanpact.JVal.num q → Leanpact.MultipleOfOk m q) :
+  Leanpact.ScalarAccepts (a.tightenMultiple m) v
+Leanpact.lowerSub : Option Leanpact.Bound → Option Leanpact.Bound → Bool
+Leanpact.upperSub : Option Leanpact.Bound → Option Leanpact.Bound → Bool
+Leanpact.fracNorm : Option Leanpact.Bound → Option Leanpact.Bound
+Leanpact.fracEmpty (lo hi : Option Leanpact.Bound) : Bool
+Leanpact.fracSingleton (lo hi : Option Leanpact.Bound) : Option Rat
+Leanpact.lowerSub_sound {x y : Option Leanpact.Bound} {q : Rat} (h : Leanpact.lowerSub x y = true)
+  (hx : Leanpact.LowerOk x q) : Leanpact.LowerOk y q
+Leanpact.upperSub_sound {x y : Option Leanpact.Bound} {q : Rat} (h : Leanpact.upperSub x y = true)
+  (hx : Leanpact.UpperOk x q) : Leanpact.UpperOk y q
+Leanpact.fracNorm_lower_iff (b : Option Leanpact.Bound) {q : Rat} (hq : q.den ≠ 1) :
+  Leanpact.LowerOk (Leanpact.fracNorm b) q ↔ Leanpact.LowerOk b q
+Leanpact.fracNorm_upper_iff (b : Option Leanpact.Bound) {q : Rat} (hq : q.den ≠ 1) :
+  Leanpact.UpperOk (Leanpact.fracNorm b) q ↔ Leanpact.UpperOk b q
+Leanpact.exists_frac_between {a b : Rat} (h : a < b) : ∃ q, q.den ≠ 1 ∧ a < q ∧ q < b
+Leanpact.exists_frac_above (a : Rat) : ∃ q, q.den ≠ 1 ∧ a < q
+Leanpact.exists_frac_below (b : Rat) : ∃ q, q.den ≠ 1 ∧ q < b
+Leanpact.fracEmpty_iff (lo hi : Option Leanpact.Bound) :
+  Leanpact.fracEmpty lo hi = true ↔ ¬∃ q, q.den ≠ 1 ∧ Leanpact.LowerOk lo q ∧ Leanpact.UpperOk hi q
+Leanpact.fracSingleton_sound {lo hi : Option Leanpact.Bound} {q0 : Rat} (h : Leanpact.fracSingleton lo hi = some q0)
+  (q : Rat) : q.den ≠ 1 → Leanpact.LowerOk lo q → Leanpact.UpperOk hi q → q = q0
+Leanpact.lenEmpty (lo hi : Option Nat) : Bool
+Leanpact.lenLoSub (a b : Option Nat) : Bool
+Leanpact.lenHiSub (a b : Option Nat) : Bool
+Leanpact.lenEmpty_iff (lo hi : Option Nat) : Leanpact.lenEmpty lo hi = true ↔ ¬∃ n, Leanpact.LenOk lo hi n
+Leanpact.lenSub_sound {a a' b b' : Option Nat} {n : Nat} (hlo : Leanpact.lenLoSub a b = true)
+  (hhi : Leanpact.lenHiSub a' b' = true) (h : Leanpact.LenOk a a' n) : Leanpact.LenOk b b' n
+Leanpact.scalarEmpty (a : Leanpact.Scalar) : Bool
+Leanpact.intKindSub (a b : Leanpact.Scalar) : Bool
+Leanpact.fracKindSub (a b : Leanpact.Scalar) : Bool
+Leanpact.strKindSub (a b : Leanpact.Scalar) : Bool
+Leanpact.arrKindSub (a b : Leanpact.Scalar) : Bool
+Leanpact.scalarSub (a b : Leanpact.Scalar) : Bool
+Leanpact.scalarEmpty_iff (a : Leanpact.Scalar) : Leanpact.scalarEmpty a = true ↔ ¬∃ v, Leanpact.ScalarAccepts a v
+Leanpact.intKindSub_sound {a b : Leanpact.Scalar} {q : Rat} (h : Leanpact.intKindSub a b = true) (hden : q.den = 1)
+  (hv : Leanpact.ScalarAccepts a (Leanpact.JVal.num q)) : Leanpact.ScalarAccepts b (Leanpact.JVal.num q)
+Leanpact.fracKindSub_sound {a b : Leanpact.Scalar} {q : Rat} (h : Leanpact.fracKindSub a b = true) (hden : q.den ≠ 1)
+  (hv : Leanpact.ScalarAccepts a (Leanpact.JVal.num q)) : Leanpact.ScalarAccepts b (Leanpact.JVal.num q)
+Leanpact.strKindSub_sound {a b : Leanpact.Scalar} {t : String} (h : Leanpact.strKindSub a b = true)
+  (hv : Leanpact.ScalarAccepts a (Leanpact.JVal.str t)) : Leanpact.ScalarAccepts b (Leanpact.JVal.str t)
+Leanpact.arrKindSub_sound {a b : Leanpact.Scalar} {xs : List Leanpact.JVal} (h : Leanpact.arrKindSub a b = true)
+  (hv : Leanpact.ScalarAccepts a (Leanpact.JVal.arr xs)) : Leanpact.ScalarAccepts b (Leanpact.JVal.arr xs)
+Leanpact.scalarSub_sound {a b : Leanpact.Scalar} {v : Leanpact.JVal} (h : Leanpact.scalarSub a b = true)
+  (hv : Leanpact.ScalarAccepts a v) : Leanpact.ScalarAccepts b v
+Leanpact.Scalar.withoutObj (s : Leanpact.Scalar) : Leanpact.Scalar
+Leanpact.nodup_length_le_of_subset {α : Type} [DecidableEq α] (xs ys : List α) :
+  xs.Nodup → (∀ (x : α), x ∈ xs → x ∈ ys) → xs.length ≤ ys.length
+Leanpact.nodup_map_of_inj {α β : Type} {f : α → β} (hinj : ∀ (x y : α), f x = f y → x = y) {xs : List α} :
+  xs.Nodup → (List.map f xs).Nodup
+Leanpact.exists_int_not_in_prims (l : Int) (es : List Leanpact.Prim) :
+  ∃ i, i ≤ es.length ∧ ∀ (p : Leanpact.Prim), p ∈ es → p.toJVal ≠ Leanpact.JVal.num ↑(l + ↑i)
+Leanpact.exists_frac_not_in_prims {lo hi : Option Leanpact.Bound} (hne : Leanpact.fracEmpty lo hi = false)
+  (hns : Leanpact.fracSingleton lo hi = none) (es : List Leanpact.Prim) :
+  ∃ q,
+    q.den ≠ 1 ∧
+      Leanpact.LowerOk lo q ∧ Leanpact.UpperOk hi q ∧ ∀ (p : Leanpact.Prim), p ∈ es → p.toJVal ≠ Leanpact.JVal.num q
+Leanpact.scalarSub_complete {a b : Leanpact.Scalar}
+  (h : ∀ (v : Leanpact.JVal), Leanpact.ScalarAccepts a v → Leanpact.ScalarAccepts b v) : Leanpact.scalarSub a b = true
+Leanpact.scalarSub_iff (a b : Leanpact.Scalar) :
+  Leanpact.scalarSub a b = true ↔ ∀ (v : Leanpact.JVal), Leanpact.ScalarAccepts a v → Leanpact.ScalarAccepts b v
+
+[Leanpact/StringCoverage.lean]
+Leanpact.stringEnumSub (a b : Leanpact.Scalar) : Bool
+Leanpact.stringEnumSub_iff {a b : Leanpact.Scalar} (nonempty : ∃ n, Leanpact.LenOk a.minLength a.maxLength n) :
+  Leanpact.stringEnumSub a b = true ↔
+    ∀ (s : String),
+      Leanpact.LenOk a.minLength a.maxLength s.length →
+        ∀ (es : List Leanpact.Prim), b.enum = some es → ∃ p, p ∈ es ∧ p.toJVal = Leanpact.JVal.str s
+
+[Leanpact/StructuralEq.lean]
+Leanpact.Schema.nodeCount : Leanpact.Schema → Nat
+Leanpact.Schema.structuralEq (a b : Leanpact.Schema) : Bool
+Leanpact.structuralEq_refl (a : Leanpact.Schema) : a.structuralEq a = true
+Leanpact.structuralEq_eq {a b : Leanpact.Schema} (h : a.structuralEq b = true) : a = b
+Leanpact.structuralEq_sound {a b : Leanpact.Schema} (h : a.structuralEq b = true) : Leanpact.Compatible a b
+
+[Leanpact/Subsume.lean]
+Leanpact.Kinds.inter (a b : Leanpact.Kinds) : Leanpact.Kinds
+Leanpact.Kinds.inter_allows (a b : Leanpact.Kinds) (k : Leanpact.Kind) :
+  (a.inter b).allows k = (a.allows k && b.allows k)
+Leanpact.meetLowerOpt : Option Leanpact.Bound → Option Leanpact.Bound → Option Leanpact.Bound
+Leanpact.meetUpperOpt : Option Leanpact.Bound → Option Leanpact.Bound → Option Leanpact.Bound
+Leanpact.meetMinOpt : Option Nat → Option Nat → Option Nat
+Leanpact.meetMaxOpt : Option Nat → Option Nat → Option Nat
+Leanpact.meetEnumOpt : Option (List Leanpact.Prim) → Option (List Leanpact.Prim) → Option (List Leanpact.Prim)
+Leanpact.mergeScalar (a b : Leanpact.Scalar) : Leanpact.Scalar
+Leanpact.meetLowerOpt_sound {x y : Option Leanpact.Bound} {q : Rat} (hx : Leanpact.LowerOk x q)
+  (hy : Leanpact.LowerOk y q) : Leanpact.LowerOk (Leanpact.meetLowerOpt x y) q
+Leanpact.meetUpperOpt_sound {x y : Option Leanpact.Bound} {q : Rat} (hx : Leanpact.UpperOk x q)
+  (hy : Leanpact.UpperOk y q) : Leanpact.UpperOk (Leanpact.meetUpperOpt x y) q
+Leanpact.meetLen_sound {lo1 hi1 lo2 hi2 : Option Nat} {n : Nat} (h1 : Leanpact.LenOk lo1 hi1 n)
+  (h2 : Leanpact.LenOk lo2 hi2 n) : Leanpact.LenOk (Leanpact.meetMinOpt lo1 lo2) (Leanpact.meetMaxOpt hi1 hi2) n
+Leanpact.mergeScalar_sound {a b : Leanpact.Scalar} {v : Leanpact.JVal} (ha : Leanpact.ScalarAccepts a v)
+  (hb : Leanpact.ScalarAccepts b v) : Leanpact.ScalarAccepts (Leanpact.mergeScalar a b) v
+Leanpact.accepts_top (v : Leanpact.JVal) : Leanpact.Accepts Leanpact.Schema.top v
+Leanpact.andOptSchema : Option Leanpact.Schema → Option Leanpact.Schema → Option Leanpact.Schema
+Leanpact.mergePrefix (p1 : List Leanpact.Schema) (i1 : Option Leanpact.Schema) (p2 : List Leanpact.Schema)
+  (i2 : Option Leanpact.Schema) : List Leanpact.Schema
+Leanpact.mergeProps (p1 : List (String × Leanpact.Schema)) (a1 : Option Leanpact.Schema)
+  (p2 : List (String × Leanpact.Schema)) (a2 : Option Leanpact.Schema) : List (String × Leanpact.Schema)
+Leanpact.mergeTwoAtoms : Leanpact.Schema → Leanpact.Schema → Option Leanpact.Schema
+Leanpact.mergeAtomList : List Leanpact.Schema → Option Leanpact.Schema
+Leanpact.andOptSchema_sound {o1 o2 : Option Leanpact.Schema} {v : Leanpact.JVal}
+  (h1 : ∀ (s : Leanpact.Schema), o1 = some s → Leanpact.Accepts s v)
+  (h2 : ∀ (s : Leanpact.Schema), o2 = some s → Leanpact.Accepts s v) (s : Leanpact.Schema) :
+  Leanpact.andOptSchema o1 o2 = some s → Leanpact.Accepts s v
+Leanpact.lookup_map_pair {α : Type} (keys : List String) (f : String → α) (k : String) :
+  List.lookup k (List.map (fun key => (key, f key)) keys) = if keys.contains k = true then some (f k) else none
+Leanpact.lookup_isSome_iff_mem_map_fst {α : Type} (l : List (String × α)) (k : String) :
+  (List.lookup k l).isSome = true ↔ k ∈ List.map Prod.fst l
+Leanpact.mergeTwoAtoms_sound {s1 s2 m : Leanpact.Schema} {v : Leanpact.JVal}
+  (hm : Leanpact.mergeTwoAtoms s1 s2 = some m) (h1 : Leanpact.Accepts s1 v) (h2 : Leanpact.Accepts s2 v) :
+  Leanpact.Accepts m v
+Leanpact.mergeAtomList_sound {xs : List Leanpact.Schema} {m : Leanpact.Schema} {v : Leanpact.JVal}
+  (hm : Leanpact.mergeAtomList xs = some m) (h : ∀ (s : Leanpact.Schema), s ∈ xs → Leanpact.Accepts s v) :
+  Leanpact.Accepts m v
+Leanpact.multipleOfSub (aBase : Leanpact.Scalar) (ma mb : Option Rat) : Bool
+Leanpact.multipleOfSub_sound {aBase : Leanpact.Scalar} {ma mb : Option Rat} {q : Rat}
+  (h : Leanpact.multipleOfSub aBase ma mb = true) (ha : Leanpact.ScalarAccepts aBase (Leanpact.JVal.num q))
+  (hma : Leanpact.MultipleOfOk ma q) : Leanpact.MultipleOfOk mb q
+Leanpact.countSat_mono {α : Type} {P Q : α → Prop} {xs : List α} {n m : Nat} (himp : ∀ (x : α), x ∈ xs → P x → Q x)
+  (hp : Leanpact.CountSat P xs n) (hq : Leanpact.CountSat Q xs m) : n ≤ m
+Leanpact.jsonEq_trans (a b c : Leanpact.JVal) (h1 : a.jsonEq b) (h2 : b.jsonEq c) : a.jsonEq c
+Leanpact.jsonEqList_trans (xs ys zs : List Leanpact.JVal) (h1 : Leanpact.JVal.jsonEqList xs ys)
+  (h2 : Leanpact.JVal.jsonEqList ys zs) : Leanpact.JVal.jsonEqList xs zs
+Leanpact.jsonEqObjHas_trans (k : String) (x : Leanpact.JVal) (b c : List (String × Leanpact.JVal))
+  (h1 : Leanpact.JVal.jsonEqObjHas k x b) (h2 : Leanpact.JVal.jsonEqObjSub b c) : Leanpact.JVal.jsonEqObjHas k x c
+Leanpact.jsonEqObjHas_lift (k : String) (x y : Leanpact.JVal) (c : List (String × Leanpact.JVal)) (hxy : x.jsonEq y)
+  (h : Leanpact.JVal.jsonEqObjHas k y c) : Leanpact.JVal.jsonEqObjHas k x c
+Leanpact.jsonEqObjSub_trans (a b c : List (String × Leanpact.JVal)) (h1 : Leanpact.JVal.jsonEqObjSub a b)
+  (h2 : Leanpact.JVal.jsonEqObjSub b c) : Leanpact.JVal.jsonEqObjSub a c
+Leanpact.atomElemSchema (pref : List Leanpact.Schema) (items : Option Leanpact.Schema) (i : Nat) : Leanpact.Schema
+Leanpact.atomPropSchema (props : List (String × Leanpact.Schema)) (add : Option Leanpact.Schema) (k : String) :
+  Leanpact.Schema
+Leanpact.schemaEmptyF : Nat → Leanpact.Schema → Bool
+Leanpact.disjointF : Nat → Leanpact.Schema → Leanpact.Schema → Bool
+Leanpact.subsumesF : Nat → Leanpact.Schema → Leanpact.Schema → Bool
+Leanpact.finiteCandidates? : Leanpact.Schema → Option (List Leanpact.JVal)
+Leanpact.stripUneval : Leanpact.Schema → Leanpact.Schema
+Leanpact.finiteEnumSubsumes (a b : Leanpact.Schema) : Bool
+Leanpact.unevaluatedSub : Leanpact.Schema → Leanpact.Schema → Bool
+Leanpact.subsumes (a b : Leanpact.Schema) : Bool
+Leanpact.scalarAccepts_withoutObj {s : Leanpact.Scalar} {v : Leanpact.JVal} (h : Leanpact.ScalarAccepts s v)
+  (hne : ∀ (kvs : List (String × Leanpact.JVal)), v ≠ Leanpact.JVal.obj kvs) : Leanpact.ScalarAccepts s.withoutObj v
+Leanpact.nodup_reverse_list {α : Type} {l : List α} : l.Nodup → l.reverse.Nodup
+Leanpact.nodup_eraseDups_list {α : Type} [BEq α] [LawfulBEq α] (l : List α) : l.eraseDups.Nodup
+Leanpact.required_le_eraseDups_keys {req : List String} {kvs : List (String × Leanpact.JVal)}
+  (h : ∀ (k : String), k ∈ req → ∃ x, (k, x) ∈ kvs) : req.eraseDups.length ≤ (List.map Prod.fst kvs).eraseDups.length
+Leanpact.allUniqueJson_of_length_le_one {xs : List Leanpact.JVal} : xs.length ≤ 1 → Leanpact.AllUniqueJson xs
+Leanpact.countSat_congr_iff {α : Type} {P Q : α → Prop} {xs : List α} {n : Nat} (h : ∀ (x : α), x ∈ xs → (P x ↔ Q x))
+  (hc : Leanpact.CountSat P xs n) : Leanpact.CountSat Q xs n
+Leanpact.countSat_unique {α : Type} {P : α → Prop} {xs : List α} {n m : Nat} (h1 : Leanpact.CountSat P xs n)
+  (h2 : Leanpact.CountSat P xs m) : n = m
+Leanpact.countSat_exists_of_dec {α : Type} (P : α → Prop) [DecidablePred P] (xs : List α) :
+  ∃ n, Leanpact.CountSat P xs n
+Leanpact.countSat_exists_accepts (s : Leanpact.Schema) (xs : List Leanpact.JVal) :
+  ∃ n, Leanpact.CountSat (Leanpact.Accepts s) xs n
+Leanpact.countSat_one_of_unique {xs : List Leanpact.Schema} {v : Leanpact.JVal} {i : Nat} {yi : Leanpact.Schema}
+  (hi : xs[i]? = some yi) (hacc : Leanpact.Accepts yi v)
+  (hother : ∀ (j : Nat) (yj : Leanpact.Schema), xs[j]? = some yj → j ≠ i → ¬Leanpact.Accepts yj v) :
+  Leanpact.CountSat (fun s => Leanpact.Accepts s.val v) xs.attach 1
+Leanpact.mem_of_countSat_pos {α : Type} {P : α → Prop} {xs : List α} {n : Nat} (hc : Leanpact.CountSat P xs (n + 1)) :
+  ∃ x, x ∈ xs ∧ P x
+Leanpact.subsumesF_sound_all (fuel : Nat) :
+  (∀ (a : Leanpact.Schema), Leanpact.schemaEmptyF fuel a = true → ∀ (v : Leanpact.JVal), ¬Leanpact.Accepts a v) ∧
+    (∀ (a b : Leanpact.Schema),
+        Leanpact.disjointF fuel a b = true → ∀ (v : Leanpact.JVal), Leanpact.Accepts a v → ¬Leanpact.Accepts b v) ∧
+      ∀ (a b : Leanpact.Schema), Leanpact.subsumesF fuel a b = true → Leanpact.Compatible a b
+Leanpact.jsonEq_refl (a : Leanpact.JVal) : a.jsonEq a
+Leanpact.jsonEq_symm {a b : Leanpact.JVal} (h : a.jsonEq b) : b.jsonEq a
+Leanpact.Accepts_jsonEq {s : Leanpact.Schema} {v1 v2 : Leanpact.JVal} (heq : v1.jsonEq v2) :
+  Leanpact.Accepts s v1 ↔ Leanpact.Accepts s v2
+Leanpact.finiteCandidates_cover {a : Leanpact.Schema} {v : Leanpact.JVal} {vs : List Leanpact.JVal}
+  (hf : Leanpact.finiteCandidates? a = some vs) (ha : Leanpact.Accepts a v) : ∃ e, e ∈ vs ∧ v.jsonEq e
+Leanpact.finiteEnumSubsumes_sound {a b : Leanpact.Schema} (h : Leanpact.finiteEnumSubsumes a b = true) :
+  Leanpact.Compatible a b
+Leanpact.unevaluatedSub_sound {a b : Leanpact.Schema} (h : Leanpact.unevaluatedSub a b = true) : Leanpact.Compatible a b
+Leanpact.subsumes_sound {a b : Leanpact.Schema} (h : Leanpact.subsumes a b = true) : Leanpact.Compatible a b
+Leanpact.subsumes_integer_iff {a b : Leanpact.Schema} (h : Leanpact.integerFragment a b = true) :
+  Leanpact.subsumes a b = true ↔ Leanpact.Compatible a b
+
+[Leanpact/UnicodeLetter.lean]
+Leanpact.unicodeLetterRanges : List (Char × Char)
+
+[Leanpact/Validate.lean]
+Leanpact.lowerB : Option Leanpact.Bound → Rat → Bool
+Leanpact.upperB : Option Leanpact.Bound → Rat → Bool
+Leanpact.lenB (lo hi : Option Nat) (n : Nat) : Bool
+Leanpact.multipleOfB : Option Rat → Rat → Bool
+Leanpact.Prim.matches : Leanpact.Prim → Leanpact.JVal → Bool
+Leanpact.enumB : Option (List Leanpact.Prim) → Leanpact.JVal → Bool
+Leanpact.scalarB (s : Leanpact.Scalar) (v : Leanpact.JVal) : Bool
+Leanpact.JVal.jsonEqB : Leanpact.JVal → Leanpact.JVal → Bool
+Leanpact.JVal.jsonEqListB : List Leanpact.JVal → List Leanpact.JVal → Bool
+Leanpact.JVal.jsonEqObjSubB : List (String × Leanpact.JVal) → List (String × Leanpact.JVal) → Bool
+Leanpact.JVal.jsonEqObjHasB : String → Leanpact.JVal → List (String × Leanpact.JVal) → Bool
+Leanpact.allUniqueJsonB : List Leanpact.JVal → Bool
+Leanpact.checkPrefixB (f : Leanpact.Schema → Leanpact.JVal → Bool) : List Leanpact.Schema → List Leanpact.JVal → Bool
+Leanpact.validate : Leanpact.Schema → Leanpact.JVal → Bool
+Leanpact.evalPropB : Leanpact.Schema → Leanpact.JVal → String → Bool
+Leanpact.evalItemB : Leanpact.Schema → Leanpact.JVal → Nat → Bool
+Leanpact.lowerB_iff (b : Option Leanpact.Bound) (q : Rat) : Leanpact.lowerB b q = true ↔ Leanpact.LowerOk b q
+Leanpact.upperB_iff (b : Option Leanpact.Bound) (q : Rat) : Leanpact.upperB b q = true ↔ Leanpact.UpperOk b q
+Leanpact.lenB_iff (lo hi : Option Nat) (n : Nat) : Leanpact.lenB lo hi n = true ↔ Leanpact.LenOk lo hi n
+Leanpact.multipleOfB_iff (mo : Option Rat) (q : Rat) : Leanpact.multipleOfB mo q = true ↔ Leanpact.MultipleOfOk mo q
+Leanpact.Prim.matches_iff (p : Leanpact.Prim) (v : Leanpact.JVal) : p.matches v = true ↔ p.toJVal = v
+Leanpact.enumB_iff (e : Option (List Leanpact.Prim)) (v : Leanpact.JVal) :
+  Leanpact.enumB e v = true ↔ ∀ (es : List Leanpact.Prim), e = some es → ∃ p, p ∈ es ∧ p.toJVal = v
+Leanpact.scalarB_iff (s : Leanpact.Scalar) (v : Leanpact.JVal) :
+  Leanpact.scalarB s v = true ↔ Leanpact.ScalarAccepts s v
+Leanpact.jsonEqB_iff (a b : Leanpact.JVal) : a.jsonEqB b = true ↔ a.jsonEq b
+Leanpact.jsonEqListB_iff (xs ys : List Leanpact.JVal) :
+  Leanpact.JVal.jsonEqListB xs ys = true ↔ Leanpact.JVal.jsonEqList xs ys
+Leanpact.jsonEqObjSubB_iff (a b : List (String × Leanpact.JVal)) :
+  Leanpact.JVal.jsonEqObjSubB a b = true ↔ Leanpact.JVal.jsonEqObjSub a b
+Leanpact.jsonEqObjHasB_iff (k : String) (x : Leanpact.JVal) (b : List (String × Leanpact.JVal)) :
+  Leanpact.JVal.jsonEqObjHasB k x b = true ↔ Leanpact.JVal.jsonEqObjHas k x b
+Leanpact.allUniqueJsonB_iff (xs : List Leanpact.JVal) : Leanpact.allUniqueJsonB xs = true ↔ Leanpact.AllUniqueJson xs
+Leanpact.countP_eq_iff_countSat {α : Type} (f : α → Bool) (xs : List α) (n : Nat) :
+  List.countP f xs = n ↔ Leanpact.CountSat (fun x => f x = true) xs n
+Leanpact.countSat_iff_congr {α : Type} {P Q : α → Prop} {xs : List α} {n : Nat} (h : ∀ (x : α), x ∈ xs → (P x ↔ Q x)) :
+  Leanpact.CountSat P xs n ↔ Leanpact.CountSat Q xs n
+Leanpact.validate_iff (s : Leanpact.Schema) (v : Leanpact.JVal) : Leanpact.validate s v = true ↔ Leanpact.Accepts s v
+Leanpact.evalPropB_iff (s : Leanpact.Schema) (v : Leanpact.JVal) (k : String) :
+  Leanpact.evalPropB s v k = true ↔ Leanpact.EvalProp s v k
+Leanpact.evalItemB_iff (s : Leanpact.Schema) (v : Leanpact.JVal) (i : Nat) :
+  Leanpact.evalItemB s v i = true ↔ Leanpact.EvalItem s v i
+
+[Leanpact/WitnessSearch.lean]
+Leanpact.WitnessSearch.regexWords (patterns : List Leanpact.Regex) : List String
+Leanpact.WitnessSearch.minimize (keep : Leanpact.JVal → Bool) (w : Leanpact.JVal) : Leanpact.JVal
+
+[Leanpact/Yaml.lean]
+inductive Leanpact.Yaml.JsonKeyError : Type
+number of parameters: 0
+constructors:
+Leanpact.Yaml.JsonKeyError.depthLimit : String → Leanpact.Yaml.JsonKeyError
+Leanpact.Yaml.JsonKeyError.invalid : String → Leanpact.Yaml.JsonKeyError
+Leanpact.Yaml.checkJsonKeys (s : String) (maxDepth : Nat := 128) : Except Leanpact.Yaml.JsonKeyError Unit
+Leanpact.Yaml.parse (s : String) : Except String Lean.Json
+
+[Native CLI and npm @conao3/leanpact]
+usage:
+  leanpact check [--json] [--registry FILE] [--] OLD.json NEW.json
+  leanpact gate [--json] [--registry FILE] [--verify-cmd CMD] [--] OLD.json NEW.json
+  leanpact diff [--json] [--registry FILE] [--] OLD.json NEW.json
+  leanpact openapi [--json] [--] OLD NEW
+  leanpact validate [--json] [--registry FILE] [--] SCHEMA.json INSTANCE.json
+
+Checks that every JSON instance accepted by OLD is accepted by NEW, or
+directly validates INSTANCE against SCHEMA using the verified validator.
+
+diff checks both directions. It exits 0 for equivalence and 1 for any proved change.
+openapi compares OpenAPI 3.0.x or 3.1.x JSON or YAML contracts (requests old to new,
+responses new to old).
+
+exit status:
+  0  compatible / valid     (proved for the supported JSON Schema 2020-12 subset)
+  1  incompatible / invalid (a counterexample is printed for check and gate)
+  2  unknown                (unsupported keywords, or no proof and no counterexample found)
+  3  error                  (bad arguments, unreadable file, invalid JSON, invalid schema or decoder failure)
+
+options:
+  --json            print one JSON object on stdout
+  --registry FILE   offline JSON object mapping external URIs to schemas
+                    (check, gate, diff, validate; no network)
+  --verify-cmd CMD  gate only: send a witness to sh -c CMD (0 accepts, 1 rejects, else error)
+  -h, --help        show this help
+  -V, --version     show the version
+
+JSON fields (? means conditional)
+Outcome = result, message, reasonCode?, unsupported? {old,new}, counterexample?,
+  diagnostic? {oldAccepted,newAccepted,schemaPointer,instancePointer,keyword,reason,expected,actual,precise},
+  minimality? {proven,metric,cost}
+gate adds decoder? {result,exitCode}
+diff = result, change, message, forward Outcome, reverse Outcome
+openapi = result, message, operationCounts {old,new}, findings []
+finding = Outcome plus operation, location, direction, statusCode?, newSelector?, oldSelector?
+Web export leanpact_web_diff takes JSON [oldText,newText] and returns a JSON diff
+with counterexampleText, expectedText and actualText alongside corresponding fields.
+
+[action.yml]
+name: leanpact compatibility check
+description: Check old and new JSON Schema or OpenAPI files using a native release.
+inputs:
+  old:
+    description: Path to the old document inside the workspace
+    required: true
+  new:
+    description: Path to the new document inside the workspace
+    required: true
+  mode:
+    description: check (backward compatibility), diff (equivalence), or openapi (OpenAPI 3.0 or 3.1)
+    default: check
+  registry:
+    description: Path inside the workspace to an offline JSON object mapping external URIs to schemas (check and diff only)
+  fail-on:
+    description: Lowest verdict that fails the step (incompatible, unknown, or never); execution errors and invalid input always fail
+    default: unknown
+  version:
+    description: Exact release version X.Y.Z (defaults to the action version)
+  sha256:
+    description: Independently pinned 64-hex SHA-256 of the runner platform's native release archive; when omitted, uses the digest embedded in a vX.Y.Z-action commit, or else SHA256SUMS from the same GitHub Release
+  comment:
+    description: Post or update a single comment on same-repository pull requests
+    default: 'false'
+  token:
+    description: Optional GitHub token with pull-requests write permission for commenting
+outputs:
+  result:
+    description: compatible, incompatible, unknown, or error
+
+[actions/schema-gate/action.yml]
+name: Leanpact schema gate
+description: Check backward compatibility and upload a verified counterexample on breakage.
+inputs:
+  old:
+    description: Old JSON Schema path
+    required: true
+  new:
+    description: New JSON Schema path
+    required: true
+  leanpact:
+    description: Path to a gate-capable Leanpact executable
+    default: leanpact
+  verify-cmd:
+    description: Trusted shell command reading a JSON payload on stdin
+    default: ''
+  artifact-name:
+    description: Unique artifact name for this invocation
+    default: leanpact-counterexample
+outputs:
+  result:
+    description: compatible, incompatible, unknown or error
+    value: ${{ steps.gate.outputs.result }}
+  summary:
+    description: Markdown job summary
+    value: ${{ steps.gate.outputs.summary }}
+  artifact-id:
+    description: Uploaded counterexample report ID, if any
+    value: ${{ steps.upload.outputs.artifact-id }}
