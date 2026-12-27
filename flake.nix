@@ -122,7 +122,7 @@
               pkgs.nodejs_24
               pkgs.pnpm
               python
-              inputs.leankeel.packages.${system}.default
+              (inputs.leankeel.packages.${system}.default.overrideAttrs { doCheck = false; })
               config.treefmt.build.wrapper
             ];
             # The type-aware linter ships a static build that also runs on NixOS.
