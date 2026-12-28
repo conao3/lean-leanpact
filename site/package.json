@@ -13,20 +13,20 @@
   },
   "dependencies": {
     "@tailwindcss/vite": "4.3.5",
-    "lucide-react": "1.94.0",
+    "lucide-react": "1.96.0",
     "react": "19.3.1",
     "react-aria-components": "1.23.0",
     "react-dom": "19.3.1",
     "tailwindcss": "4.3.5"
   },
   "devDependencies": {
-    "@types/node": "24.10.1",
+    "@types/node": "26.6.12",
     "@types/react": "19.3.4",
     "@types/react-dom": "19.3.0",
-    "@vitejs/plugin-react": "6.3.1",
+    "@vitejs/plugin-react": "6.4.0",
     "typescript": "7.1.2",
-    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.4001",
-    "vite-plus": "1.11.1",
-    "wrangler": "4.176.0"
+    "vite": "npm:@voidzero-dev/vite-plus-core@8.4.5000",
+    "vite-plus": "1.12.0",
+    "wrangler": "4.177.0"
   }
 }
