@@ -55,10 +55,10 @@ def maxDepth : Nat := 512
 /-- Parse JSON text whose nesting depth is already bounded by `maxDepth`. Every
 object must have distinct keys, because `Json.parse` keeps only the last value. -/
 private def parseJson (text : String) : Except String Json := do
-  let j ← (Json.parse text).mapError (s!"invalid JSON: {·}")
   match Yaml.checkJsonKeys text maxDepth with
-  | .ok () => pure j
+  | .ok () => pure ()
   | .error (.depthLimit e) | .error (.invalid e) => throw s!"invalid JSON: {e}"
+  (Json.parse text).mapError (s!"invalid JSON: {·}")
 
 /-- Parse an offline URI-to-schema registry JSON object (`{ "https://...": <schema>, ... }`).
 Guards extreme numeric exponents and excessive JSON nesting depth before/after

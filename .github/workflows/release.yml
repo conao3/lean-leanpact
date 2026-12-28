@@ -22,7 +22,7 @@ concurrency:
   cancel-in-progress: false
 permissions: {}
 env:
-  VERSION_FILES: lakefile.toml Main.lean packaging/npm/package.json README.md
+  VERSION_FILES: lakefile.toml Main.lean packaging/npm/package.json docs/specification.md
 defaults:
   run:
     shell: bash

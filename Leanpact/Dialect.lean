@@ -52,10 +52,29 @@ private theorem dependencies_iff (ds : List Dependency) (xs : List (String × JV
     ((∀ k rs, (k, rs) ∈ requiredOf ds → (∃ x, (k, x) ∈ xs) → ∀ r ∈ rs, ∃ y, (r, y) ∈ xs) ∧
      (∀ k t, (k, t) ∈ schemasOf ds → (∃ x, (k, x) ∈ xs) → Accepts t (.obj xs))) ↔
     ∀ d ∈ ds, d.Holds xs := by
-  induction ds with
-  | nil => simp [requiredOf, schemasOf]
-  | cons d ds ih =>
-    cases d <;> simp [requiredOf, schemasOf, Dependency.Holds] at ih ⊢ <;> grind
+  unfold requiredOf schemasOf
+  simp only [List.mem_filterMap]
+  constructor
+  · rintro ⟨hn, hs⟩ d hd
+    cases d with
+    | names k rs => exact hn k rs ⟨_, hd, rfl⟩
+    | schema k t => exact hs k t ⟨_, hd, rfl⟩
+  · intro h
+    constructor
+    · rintro k rs ⟨d, hd, hd'⟩
+      cases d with
+      | names k' rs' =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at hd'
+        obtain ⟨rfl, rfl⟩ := hd'
+        exact h (.names k' rs') hd
+      | schema k' t' => simp at hd'
+    · rintro k t ⟨d, hd, hd'⟩
+      cases d with
+      | names k' rs' => simp at hd'
+      | schema k' t' =>
+        simp only [Option.some.injEq, Prod.mk.injEq] at hd'
+        obtain ⟨rfl, rfl⟩ := hd'
+        exact h (.schema k' t') hd
 
 /-- Equivalence for arbitrary sibling constraints, including contains and uniqueness. -/
 theorem lower_iff (items extra ds base mult es unique cont props req add lo hi names v) :

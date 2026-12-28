@@ -25,7 +25,7 @@ Schemas default to Draft 2020-12. Set `$schema` to `http://json-schema.org/draft
 
 ## Lean Library API
 
-Add to `lakefile.toml` (Lean 4.35.0):
+Add to `lakefile.toml` (Lean 4.37.1):
 
 ```toml
 [[require]]

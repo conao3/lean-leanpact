@@ -114,11 +114,12 @@ def main(binary):
         old=release.versions(sub)
         bumped = old.rsplit('.',1)[0]+'.'+str(1+int(old.rsplit('.',1)[1]))
         assert release.bump('patch',sub) == bumped
-        assert f'rev = "v{bumped}"' in (sub / 'README.md').read_text(encoding='utf-8')
-        (sub / 'README.md').write_text((sub / 'README.md').read_text(encoding='utf-8').replace(f'rev = "v{bumped}"', 'rev = "v0.0.0"'), encoding='utf-8')
+        spec = sub / 'docs/specification.md'
+        assert f'rev = "v{bumped}"' in spec.read_text(encoding='utf-8')
+        spec.write_text(spec.read_text(encoding='utf-8').replace(f'rev = "v{bumped}"', 'rev = "v0.0.0"'), encoding='utf-8')
         try:
             release.versions(sub)
-            raise AssertionError('Expected README version drift to fail')
+            raise AssertionError('Expected specification version drift to fail')
         except ValueError:
             pass
         print('OK: version-only patch and metadata agreement', flush=True)

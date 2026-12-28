@@ -14,7 +14,7 @@ import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
 TARGETS = ('linux-x64', 'macos-arm64', 'windows-x64')
-VERSION_FILES = ('lakefile.toml', 'Main.lean', 'packaging/npm/package.json', 'README.md')
+VERSION_FILES = ('lakefile.toml', 'Main.lean', 'packaging/npm/package.json', 'docs/specification.md')
 VERSION_PREFIXES = ('version = "', 'def version : String := "', '"version": "', 'rev = "v')
 SEMVER = r'(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)'
 
@@ -24,11 +24,11 @@ def name(ver, target):
     return f'leanpact-v{ver}-{target}.tar.gz'
 
 def versions(root=ROOT):
-    lake, lean, npm, readme = (root / p for p in VERSION_FILES)
+    lake, lean, npm, spec = (root / p for p in VERSION_FILES)
     values = [re.findall(r'^version = "(' + SEMVER + ')"$', lake.read_text(encoding='utf-8'), re.M),
               re.findall(r'^def version : String := "(' + SEMVER + ')"$', lean.read_text(encoding='utf-8'), re.M),
               [json.loads(npm.read_text(encoding='utf-8'))['version']],
-              re.findall(r'^rev = "v(' + SEMVER + ')"$', readme.read_text(encoding='utf-8'), re.M)]
+              re.findall(r'^rev = "v(' + SEMVER + ')"$', spec.read_text(encoding='utf-8'), re.M)]
     if any(len(v) != 1 or v != values[0] for v in values):
         raise ValueError('Version metadata does not agree')
     return values[0][0]
