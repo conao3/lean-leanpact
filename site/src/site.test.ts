@@ -7,7 +7,16 @@ import { EXAMPLES } from "./examples.ts"
 import { initialReport } from "./initial-report.ts"
 import { renderFiles } from "./prerender.tsx"
 import type { Report } from "./report.ts"
-import { BASE, ORIGIN, pageFile, pagePath, pageUrl, parseLang } from "./seo.ts"
+import {
+  ADSENSE_CLIENT,
+  ADSENSE_SLOT,
+  BASE,
+  ORIGIN,
+  pageFile,
+  pagePath,
+  pageUrl,
+  parseLang,
+} from "./seo.ts"
 
 const root = join(import.meta.dirname, "..")
 const read = (path: string) => readFileSync(join(root, path), "utf8")
@@ -102,6 +111,45 @@ describe.each(LANGS)("%s page", (lang) => {
     expect(html).toContain(COPY[lang].footer.articleHref)
     expect(all(html, /aria-current="page"[^>]*>([^<]+)</g)).toHaveLength(1)
   })
+
+  it("links the Privacy Policy in the page language", () => {
+    expect(COPY[lang].footer.privacy).toBe(
+      lang === "en" ? "Privacy Policy" : "プライバシーポリシー",
+    )
+    expect(COPY[lang].footer.privacyHref).toBe(`https://s.conao3.com/${lang}/privacy/`)
+    expect(html).toContain(`href="${COPY[lang].footer.privacyHref}"`)
+    expect(html).toContain(`>${COPY[lang].footer.privacy}</a>`)
+  })
+
+  it("loads AdSense on public pages and labels the ad slot", () => {
+    expect(ADSENSE_CLIENT).toBe("ca-pub-6967466971667895")
+    expect(ADSENSE_SLOT).toBe("9006764347")
+    expect(COPY[lang].adLabel).toBe(lang === "en" ? "Advertisements" : "広告")
+    expect(all(head, /<meta name="google-adsense-account" content="([^"]+)"/g)).toEqual([
+      ADSENSE_CLIENT,
+    ])
+    expect(
+      all(
+        head,
+        /<script async src="https:\/\/pagead2\.googlesyndication\.com\/pagead\/js\/adsbygoogle\.js\?client=([^"]+)" crossorigin="anonymous"><\/script>/g,
+      ),
+    ).toEqual([ADSENSE_CLIENT])
+    expect(all(html, /data-ad-client="([^"]+)"/g)).toEqual([ADSENSE_CLIENT])
+    expect(all(html, /data-ad-slot="([^"]+)"/g)).toEqual(["9006764347"])
+    expect(all(html, /data-ad-format="([^"]+)"/g)).toEqual(["auto"])
+    expect(all(html, /data-full-width-responsive="([^"]+)"/g)).toEqual(["true"])
+    expect(all(html, /<aside[^>]*aria-label="([^"]+)"/g)).toEqual([COPY[lang].adLabel])
+    expect(html).toContain(`>${COPY[lang].adLabel}</p>`)
+  })
+
+  it("reserves space for the ad slot", () => {
+    expect(html).toContain(
+      'class="adsbygoogle block min-h-[250px] overflow-hidden md:min-h-[280px]"',
+    )
+    expect(html).toContain("min-h-[250px]")
+    expect(html).toContain("md:min-h-[280px]")
+    expect(html).toContain("overflow-hidden")
+  })
 })
 
 describe("published text", () => {
@@ -121,6 +169,14 @@ describe("published text", () => {
   it("keeps the 404 page out of search and links back", () => {
     expect(published["404.html"]).toContain('<meta name="robots" content="noindex" />')
     expect(published["404.html"]).toContain(`href="${BASE}"`)
+  })
+
+  it("keeps AdSense off the 404 page", () => {
+    expect(
+      published["404.html"].match(
+        /google-adsense-account|adsbygoogle|googlesyndication|ca-pub-/gi,
+      ) ?? [],
+    ).toEqual([])
   })
 
   it("scopes every header rule to the base path", () => {

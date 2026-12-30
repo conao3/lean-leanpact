@@ -90,6 +90,11 @@ export function Footer({ t }: { t: Copy }) {
                 {f.spec}
               </Link>
             </li>
+            <li>
+              <Link href={f.privacyHref} className="underline underline-offset-2 hover:text-ink">
+                {f.privacy}
+              </Link>
+            </li>
           </ul>
         </div>
       </div>

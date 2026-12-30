@@ -53,4 +53,9 @@
     outline: 3px solid var(--c-bad);
     outline-offset: 2px;
   }
+  /* AdSense injects a fixed-width host and iframe, so keep them inside the slot. */
+  .adsbygoogle > div,
+  .adsbygoogle iframe {
+    max-width: 100% !important;
+  }
 }

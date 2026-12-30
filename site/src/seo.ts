@@ -3,6 +3,11 @@ import { COPY, LANGS, type Lang } from "./copy.ts"
 export const ORIGIN = "https://s.conao3.com"
 export const BASE = "/tools/json-schema-diff/"
 export const REPOSITORY = "https://github.com/conao3/lean-leanpact"
+export const ADSENSE_CLIENT: string = "ca-pub-6967466971667895"
+export const ADSENSE_SLOT = "9006764347"
+
+if (ADSENSE_CLIENT !== "" && !/^ca-pub-\d{16}$/.test(ADSENSE_CLIENT))
+  throw new Error("ADSENSE_CLIENT must be empty or match ca-pub followed by 16 digits")
 
 export const pagePath = (lang: Lang) => (lang === "en" ? BASE : `${BASE}${lang}/`)
 export const pageUrl = (lang: Lang) => ORIGIN + pagePath(lang)
@@ -93,10 +98,18 @@ export function renderHead(lang: Lang): string {
   const t = COPY[lang]
   const named = (name: string, content: string) => tag("meta", { name, content })
   const property = (key: string, content: string) => tag("meta", { property: key, content })
+  const adsense =
+    ADSENSE_CLIENT === ""
+      ? []
+      : [
+          named("google-adsense-account", ADSENSE_CLIENT),
+          `<script async src="https://pagead2.googlesyndication.com/pagead/js/adsbygoogle.js?client=${escape(ADSENSE_CLIENT)}" crossorigin="anonymous"></script>`,
+        ]
   return [
     `<title>${escape(t.title)}</title>`,
     named("description", t.description),
     named("author", "conao3"),
+    ...adsense,
     tag("link", { rel: "canonical", href: pageUrl(lang) }),
     ...alternates.map((link) => tag("link", { rel: "alternate", ...link })),
     property("og:title", t.title),

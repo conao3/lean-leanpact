@@ -1,6 +1,7 @@
 import { ArrowLeftRight } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { Button, Label, Link, TextArea, TextField } from "react-aria-components"
+import { AdSlot } from "./AdSlot.tsx"
 import { COPY, LANGS, type Lang } from "./copy.ts"
 import { compare, INPUT_LIMIT } from "./engine.ts"
 import { EXAMPLES, type Example } from "./examples.ts"
@@ -244,6 +245,7 @@ export function App({ lang }: { lang: Lang }) {
             </p>
           </section>
         </div>
+        <AdSlot label={t.adLabel} />
       </main>
       <Footer t={t} />
     </>

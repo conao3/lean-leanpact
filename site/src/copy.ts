@@ -11,6 +11,7 @@ const en = {
   heading: "JSON Schema Diff and Breaking Change Checker",
   lead: "Paste an old and a new JSON Schema. If the change breaks backward compatibility, you get a JSON value that used to pass and is now rejected.",
   privacy: "The comparison runs in your browser. Your schemas are not uploaded.",
+  adLabel: "Advertisements",
   langNav: "Language",
   source: "Source code on GitHub",
   tool: "Compare two schemas",
@@ -115,6 +116,8 @@ const en = {
     articleHref: "https://s.conao3.com/blog/2026/1b434c",
     articleSummary: "How the checker works, and how it compares with oasdiff and jsoncompat.",
     spec: "JSON Schema Draft 2020-12",
+    privacy: "Privacy Policy",
+    privacyHref: "https://s.conao3.com/en/privacy/",
   },
 }
 
@@ -127,6 +130,7 @@ const ja: Copy = {
   heading: "JSON Schema 互換性チェック",
   lead: "変更前と変更後の JSON Schema を貼り付けると、後方互換性があるかを判定します。破壊的変更の場合は、これまで通っていたのに拒否される JSON の例を表示します。",
   privacy: "比較はブラウザ内で実行します。スキーマは送信されません。",
+  adLabel: "広告",
   langNav: "言語",
   source: "GitHub のソースコード",
   tool: "2 つのスキーマを比較",
@@ -233,6 +237,8 @@ const ja: Copy = {
     articleHref: "https://s.conao3.com/blog/2026/58e978",
     articleSummary: "判定の仕組みと、oasdiff や jsoncompat との比較を解説しています。",
     spec: "JSON Schema Draft 2020-12",
+    privacy: "プライバシーポリシー",
+    privacyHref: "https://s.conao3.com/ja/privacy/",
   },
 }
 
